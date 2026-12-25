@@ -1,0 +1,28 @@
+{
+  "description": "skill-gatekeeper hard-blocking hooks (enabled by default)",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/skill-gatekeeper/scripts/gatekeeper_hook.py\" --platform claude-code",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/skill-gatekeeper/scripts/gatekeeper_hook.py\" --platform claude-code",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

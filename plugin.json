@@ -1,0 +1,12 @@
+{
+  "name": "skill-gatekeeper",
+  "author": {
+    "name": "aqqsz889-spec",
+    "url": "https://github.com/aqqsz889-spec"
+  },
+  "homepage": "https://github.com/aqqsz889-spec/skill-gatekeeper",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/aqqsz889-spec/skill-gatekeeper"
+  }
+}

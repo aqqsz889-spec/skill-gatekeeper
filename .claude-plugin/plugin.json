@@ -1,0 +1,21 @@
+{
+  "name": "skill-gatekeeper",
+  "version": "1.0.0",
+  "description": "Universal cross-AI skill gatekeeper: verifies skill installation and activation, audits least-privilege permissions, hard-blocks risky skills first, alerts the user, and resumes queued skills only after explicit per-skill consent.",
+  "author": {
+    "name": "aqqsz889-spec",
+    "url": "https://github.com/aqqsz889-spec"
+  },
+  "license": "MIT",
+  "keywords": [
+    "security",
+    "gatekeeper",
+    "skills",
+    "least-privilege",
+    "audit",
+    "hooks",
+    "prompt-injection"
+  ],
+  "homepage": "https://github.com/aqqsz889-spec/skill-gatekeeper",
+  "repository": "https://github.com/aqqsz889-spec/skill-gatekeeper"
+}

@@ -1,0 +1,13 @@
+{
+  "name": "skill-gatekeeper",
+  "owner": {
+    "name": "aqqsz889-spec"
+  },
+  "plugins": [
+    {
+      "name": "skill-gatekeeper",
+      "source": "./",
+      "description": "Universal cross-AI skill gatekeeper with hard-blocking hooks, zero-dependency static auditor, and per-skill hash-pinned approvals."
+    }
+  ]
+}

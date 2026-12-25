@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./skills/skill-gatekeeper/scripts/gatekeeper_hook.py --platform codex",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|shell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./skills/skill-gatekeeper/scripts/gatekeeper_hook.py --platform codex",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

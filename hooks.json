@@ -1,0 +1,24 @@
+{
+  "skill-gatekeeper": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ./skills/skill-gatekeeper/scripts/gatekeeper_hook.py --platform antigravity",
+        "timeout": 15
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./skills/skill-gatekeeper/scripts/gatekeeper_hook.py --platform antigravity",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}
