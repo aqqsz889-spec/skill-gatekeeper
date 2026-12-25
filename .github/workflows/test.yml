@@ -12,28 +12,35 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        python-version: ["3.8", "3.12"]
+        python-version: ["3.10", "3.12", "3.13"]
 
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Validate JSON files
+      - name: Validate JSON files and Python 3.8 syntax compatibility
         run: |
-          python3 -c '
-          import json, pathlib
+          python3 - <<'PY'
+          import ast, json, pathlib
+
           for p in sorted(pathlib.Path(".").rglob("*.json")):
               json.loads(p.read_text(encoding="utf-8"))
-              print("OK:", p)
-          '
+              print("JSON OK:", p)
 
-      - name: Run unit tests
+          for p in sorted(pathlib.Path(".").rglob("*.py")):
+              src = p.read_text(encoding="utf-8")
+              ast.parse(src, filename=str(p), feature_version=(3, 8))
+              assert "from __future__ import annotations" in src, f"Missing future annotations in {p}"
+              print("PY3.8 AST OK:", p)
+          PY
+
+      - name: Run unit and end-to-end tests
         run: python3 -m unittest discover -s tests -v
 
       - name: Smoke-test CLI and release packager

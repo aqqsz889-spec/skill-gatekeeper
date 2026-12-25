@@ -276,7 +276,7 @@ skill-gatekeeper/
 ├── tests/
 │   └── test_gatekeeper.py                          # Stdlib unittest suite
 ├── .github/workflows/
-│   ├── test.yml                                    # Cross-OS Python 3.8 / 3.12 CI workflow
+│   ├── test.yml                                    # Cross-OS CI (Python 3.10/3.12/3.13 + 3.8 AST check)
 │   └── release.yml                                 # Automated multi-format Release builder & uploader
 ├── SECURITY.md                                     # Threat model & honest limitations
 ├── CHANGELOG.md                                    # Release history
