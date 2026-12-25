@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ./skills/skill-gatekeeper/scripts/gatekeeper_hook.py --platform codex",
+            "command": "python3 .agents/skills/skill-gatekeeper/scripts/gatekeeper_hook.py --platform codex",
             "timeout": 15
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ./skills/skill-gatekeeper/scripts/gatekeeper_hook.py --platform codex",
+            "command": "python3 .agents/skills/skill-gatekeeper/scripts/gatekeeper_hook.py --platform codex",
             "timeout": 15
           }
         ]

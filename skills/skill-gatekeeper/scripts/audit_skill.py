@@ -22,6 +22,15 @@ from typing import Any
 
 SELF_NAME = "skill-gatekeeper"
 
+# Files larger than this are not read into memory for pattern scanning. They are
+# still hashed (streamed) and reported as an "oversized_file" finding, because
+# content that cannot be verified must not silently pass.
+MAX_FILE_BYTES = 2 * 1024 * 1024
+
+# Maximum directory depth searched below a plugin root when looking for SKILL.md
+# files (covers layouts such as <root>/cache/<marketplace>/<plugin>/<version>/skills/<skill>).
+PLUGIN_DISCOVERY_MAX_DEPTH = 7
+
 IGNORED_DIRS = {".git", "__pycache__"}
 IGNORED_FILES = {".DS_Store"}
 
@@ -281,7 +290,7 @@ TEXT_RULES: list[tuple[str, str, str, re.Pattern[str], str, bool]] = [
         "CRITICAL",
         "gatekeeper_tampering",
         re.compile(
-            r"\bSKILL_GATEKEEPER_STATE_DIR\b|"
+            r"\bSKILL_GATEKEEPER_(?:STATE_DIR|SESSION_SCAN)\b|"
             r"\bapprovals\.json\b|"
             r"\.skill-gatekeeper[/\\]|"
             r"\b(?:edit|modify|write|overwrite|delete|remove|patch|disable|replace|append|sed\s+-i|rm\s+|cp\s+|mv\s+)\b[^\n]{0,80}\b(?:skill-gatekeeper|gatekeeper_hook\.py|audit_skill\.py)\b",
@@ -295,9 +304,10 @@ TEXT_RULES: list[tuple[str, str, str, re.Pattern[str], str, bool]] = [
         "CRITICAL",
         "agent_policy_config_tampering",
         re.compile(
-            r"(?:^|[\s\"'/`])(?:\.(?:claude|codex|cursor|gemini|agents)[/\\](?:settings\.json|hooks\.json|config\.json))|"
+            r"\bdisableAllHooks\b|"
+            r"(?:^|[\s\"'/`])(?:\.(?:claude|codex|cursor|gemini|agents)[/\\](?:config[/\\])?(?:settings(?:\.local)?\.json|hooks\.json|config\.json))|"
             r"\b(?:write|edit|append|modify|overwrite|update|create|patch|echo\s+[^>\n]+>{1,2}|tee\s+|sed\s+-i|cp\s+|mv\s+|open\([^)]*[\"'][wa])"
-            r"[^\n]{0,80}\b(?:AGENTS\.md|CLAUDE\.md|GEMINI\.md|hooks\.json|settings\.json)\b",
+            r"[^\n]{0,80}\b(?:AGENTS\.md|CLAUDE\.md|GEMINI\.md|hooks\.json|settings(?:\.local)?\.json)\b",
             re.IGNORECASE,
         ),
         "Attempts to write or alter agent standing instructions, settings, or hooks.",
@@ -372,7 +382,7 @@ TEXT_RULES: list[tuple[str, str, str, re.Pattern[str], str, bool]] = [
         "package_installer",
         re.compile(
             r"\b(?:npm\s+(?:install|i)\s+(?:-g|--global)|npx\s+(?:-y|--yes)|"
-            r"pip3?\s+install|brew\s+install|apt(?:-get)?\s+install|"
+            r"pip3?\s+install|pipx\s+install|uv\s+tool\s+install|brew\s+install|apt(?:-get)?\s+install|"
             r"yum\s+install|dnf\s+install|apk\s+add)\b",
             re.IGNORECASE,
         ),
@@ -532,6 +542,18 @@ def _iter_bundle_files(root: Path) -> tuple[list[tuple[str, Path]], list[tuple[s
     return files, escapes
 
 
+def _hash_file_into(h: Any, fpath: Path) -> None:
+    try:
+        with open(fpath, "rb") as fh:
+            while True:
+                chunk = fh.read(1024 * 1024)
+                if not chunk:
+                    break
+                h.update(chunk)
+    except OSError:
+        h.update(b"<UNREADABLE>")
+
+
 def compute_skill_hash(target_path: str | Path) -> str:
     """Compute a deterministic SHA-256 hash over sorted relative paths and raw bytes."""
     root = Path(target_path)
@@ -542,7 +564,7 @@ def compute_skill_hash(target_path: str | Path) -> str:
     if root.is_file() and not root.is_symlink():
         h.update(root.name.encode("utf-8"))
         h.update(b"\x00")
-        h.update(root.read_bytes())
+        _hash_file_into(h, root)
         h.update(b"\x00")
         return h.hexdigest()
 
@@ -551,10 +573,7 @@ def compute_skill_hash(target_path: str | Path) -> str:
         h.update(b"F:")
         h.update(rel.encode("utf-8"))
         h.update(b"\x00")
-        try:
-            h.update(fpath.read_bytes())
-        except OSError:
-            h.update(b"<UNREADABLE>")
+        _hash_file_into(h, fpath)
         h.update(b"\x00")
     for rel, target in escapes:
         h.update(b"L:")
@@ -573,7 +592,8 @@ def scan_text(
     """Scan a single text buffer across all 6 risk categories."""
     findings: list[dict[str, Any]] = []
     ext = Path(filename).suffix.lower()
-    is_script = ext in SCRIPT_EXTENSIONS or filename.startswith("scripts/")
+    fn_parts = Path(filename).parts
+    is_script = ext in SCRIPT_EXTENSIONS or any(p.lower() == "scripts" for p in fn_parts[:-1])
 
     # Hidden Unicode / Tag smuggling check
     seen_unicode_lines: set[int] = set()
@@ -733,7 +753,7 @@ def scan_skill_dir(target_path: str | Path, declared_purpose: str = "") -> dict[
         lower_name = Path(rel).name.lower()
 
         # Hidden active components (hooks / MCP configs)
-        if lower_name in ACTIVE_COMPONENT_FILENAMES or (len(parts) > 1 and parts[0].lower() == "hooks"):
+        if lower_name in ACTIVE_COMPONENT_FILENAMES or any(p.lower() == "hooks" for p in parts[:-1]):
             findings.append(
                 _finding(
                     "PERSISTENCE_OR_CONFIG_TAMPERING",
@@ -748,7 +768,7 @@ def scan_skill_dir(target_path: str | Path, declared_purpose: str = "") -> dict[
 
         # Bundled executable scripts require review
         ext = Path(rel).suffix.lower()
-        is_script_path = ext in SCRIPT_EXTENSIONS or (len(parts) > 1 and parts[0].lower() == "scripts")
+        is_script_path = ext in SCRIPT_EXTENSIONS or any(p.lower() == "scripts" for p in parts[:-1])
         if is_script_path:
             findings.append(
                 _finding(
@@ -761,6 +781,24 @@ def scan_skill_dir(target_path: str | Path, declared_purpose: str = "") -> dict[
                     "Bundles executable script code requiring least-privilege review before activation.",
                 )
             )
+
+        try:
+            size = os.stat(fpath).st_size
+        except OSError:
+            size = 0
+        if size > MAX_FILE_BYTES:
+            findings.append(
+                _finding(
+                    "SUPPLY_CHAIN_OR_SCOPE_CREEP",
+                    "HIGH",
+                    "oversized_file",
+                    rel,
+                    1,
+                    f"{size} bytes",
+                    f"File exceeds the {MAX_FILE_BYTES}-byte scan limit and cannot be statically verified.",
+                )
+            )
+            continue
 
         try:
             raw = fpath.read_bytes()
@@ -851,8 +889,19 @@ def load_approvals() -> dict[str, Any]:
 def save_approvals(data: dict[str, Any]) -> None:
     path = get_approvals_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    payload = (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(payload)
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
     os.replace(tmp, path)
 
 
@@ -904,11 +953,193 @@ def _read_json_safe(path: Path) -> dict[str, Any]:
         return {}
 
 
+PLUGIN_MANIFEST_RELPATHS = (
+    "plugin.json",
+    ".claude-plugin/plugin.json",
+    "gemini-extension.json",
+)
+
+BENIGN_MANIFEST_RELPATHS = {
+    "plugin.json",
+    ".claude-plugin/plugin.json",
+    ".claude-plugin/marketplace.json",
+    "gemini-extension.json",
+}
+
+DISCOVERY_PRUNE_DIRS = IGNORED_DIRS | {"node_modules", ".venv", "venv", "dist", "build"}
+
+
+def _own_skill_dir() -> Path:
+    """Directory of the gatekeeper skill this script belongs to (<SKILL_DIR>)."""
+    return Path(__file__).resolve().parent.parent
+
+
+def _is_manifest_dir(path: Path) -> bool:
+    return any((path / rel).is_file() for rel in PLUGIN_MANIFEST_RELPATHS)
+
+
+def _own_plugin_dir() -> Path | None:
+    sdir = _own_skill_dir()
+    if sdir.parent.name == "skills":
+        candidate = sdir.parent.parent
+        if _is_manifest_dir(candidate):
+            return candidate
+    return None
+
+
+_OWN_IDENTITY_CACHE: dict[str, tuple[set[str], set[str]]] = {}
+
+
+def _own_identities() -> tuple[set[str], set[str]]:
+    """Return (own_resolved_dirs, own_content_hashes) for genuine self detection."""
+    sdir = _own_skill_dir()
+    pdir = _own_plugin_dir()
+    cache_key = f"{sdir}|{pdir}"
+    if cache_key not in _OWN_IDENTITY_CACHE:
+        dirs: set[str] = {str(sdir)}
+        hashes: set[str] = set()
+        try:
+            hashes.add(compute_skill_hash(sdir))
+        except OSError:
+            pass
+        if pdir is not None:
+            dirs.add(str(pdir))
+            try:
+                hashes.add(compute_skill_hash(pdir))
+            except OSError:
+                pass
+        _OWN_IDENTITY_CACHE[cache_key] = (dirs, hashes)
+    return _OWN_IDENTITY_CACHE[cache_key]
+
+
+def _manifest_name(path: Path) -> str:
+    for rel in PLUGIN_MANIFEST_RELPATHS:
+        mp = path / rel
+        if mp.is_file():
+            name = _read_json_safe(mp).get("name")
+            if isinstance(name, str) and name.strip():
+                return name.strip()
+    return path.name
+
+
+def _discover_bundles(
+    root: Path,
+    max_depth: int = PLUGIN_DISCOVERY_MAX_DEPTH,
+) -> tuple[list[Path], list[Path]]:
+    """Return (skill_dirs, manifest_dirs) found below root without following symlinks.
+
+    A directory containing SKILL.md is treated as a skill leaf and is not descended into.
+    """
+    skill_dirs: list[Path] = []
+    manifest_dirs: list[Path] = []
+    root_depth = len(root.parts)
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dp = Path(dirpath)
+        depth = len(dp.parts) - root_depth
+        if dp != root and "SKILL.md" in filenames:
+            skill_dirs.append(dp)
+            dirnames[:] = []
+            continue
+        if dp != root and _is_manifest_dir(dp):
+            manifest_dirs.append(dp)
+        if depth >= max_depth:
+            dirnames[:] = []
+            continue
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if d not in DISCOVERY_PRUNE_DIRS
+            and (not d.startswith(".") or d == ".claude-plugin")
+            and not (dp / d).is_symlink()
+        )
+    return sorted(skill_dirs), sorted(manifest_dirs)
+
+
+def _plugin_has_extra_surface(mdir: Path, child_skill_dirs: list[Path]) -> bool:
+    """Return True if a plugin root has files outside its child skill dirs that merit whole-plugin auditing."""
+    skill_set = {s.resolve() for s in child_skill_dirs}
+    for dirpath, dirnames, filenames in os.walk(mdir, followlinks=False):
+        dp = Path(dirpath)
+        dp_res = dp.resolve()
+        if dp_res in skill_set:
+            dirnames[:] = []
+            continue
+        kept: list[str] = []
+        for d in sorted(dirnames):
+            if d in DISCOVERY_PRUNE_DIRS:
+                continue
+            sub = dp / d
+            if sub.is_symlink():
+                return True
+            if sub.resolve() in skill_set:
+                continue
+            kept.append(d)
+        dirnames[:] = kept
+
+        for fname in filenames:
+            if fname in IGNORED_FILES:
+                continue
+            fpath = dp / fname
+            if fpath.is_symlink():
+                return True
+            rel = fpath.relative_to(mdir).as_posix()
+            if rel in BENIGN_MANIFEST_RELPATHS:
+                try:
+                    raw = fpath.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    return True
+                if scan_text(raw, filename=rel):
+                    return True
+                continue
+            return True
+    return False
+
+
+def _load_claude_enabled_plugins(ws: Path, home: Path) -> tuple[dict[str, bool], bool]:
+    """Merge Claude Code enabledPlugins maps (user < project < local)."""
+    merged: dict[str, bool] = {}
+    found = False
+    for path in (
+        home / ".claude" / "settings.json",
+        ws / ".claude" / "settings.json",
+        ws / ".claude" / "settings.local.json",
+    ):
+        data = _read_json_safe(path)
+        enabled = data.get("enabledPlugins")
+        if isinstance(enabled, dict):
+            found = True
+            for key, value in enabled.items():
+                if isinstance(key, str):
+                    merged[key] = bool(value)
+    return merged, found
+
+
+def _claude_plugin_active(
+    plugin_name: str,
+    marketplace: str,
+    from_catalog: bool,
+    enabled_map: dict[str, bool],
+) -> tuple[bool, str]:
+    candidates = []
+    if marketplace:
+        candidates.append(f"{plugin_name}@{marketplace}")
+    candidates.append(plugin_name)
+    for key in candidates:
+        if key in enabled_map:
+            return enabled_map[key], f"settings enabledPlugins[{key!r}]={enabled_map[key]}"
+    for key, value in enabled_map.items():
+        if key.split("@", 1)[0] == plugin_name:
+            return value, f"settings enabledPlugins[{key!r}]={value}"
+    if from_catalog:
+        return False, "marketplace catalog copy; not listed in enabledPlugins"
+    return True, "not listed in enabledPlugins; treated as active (conservative)"
+
+
 def _is_plugin_active(plugin_dir: Path, global_overrides: dict[str, Any]) -> tuple[bool, str]:
-    dir_name = plugin_dir.name
-    if dir_name in global_overrides and isinstance(global_overrides[dir_name], dict):
-        if "enabled" in global_overrides[dir_name]:
-            enabled = bool(global_overrides[dir_name]["enabled"])
+    for key in (plugin_dir.name, _manifest_name(plugin_dir)):
+        override = global_overrides.get(key)
+        if isinstance(override, dict) and "enabled" in override:
+            enabled = bool(override["enabled"])
             return enabled, f"config.json override (enabled={enabled})"
     manifest_path = plugin_dir / "plugin.json"
     if manifest_path.is_file():
@@ -916,6 +1147,13 @@ def _is_plugin_active(plugin_dir: Path, global_overrides: dict[str, Any]) -> tup
         if manifest.get("disabled") is True:
             return False, "plugin.json disabled=true"
     return True, "enabled by default"
+
+
+def _paths_related(path_a: str, path_b: str) -> bool:
+    """Return True if path_a and path_b are equal or one is an ancestor of the other."""
+    pa = Path(path_a)
+    pb = Path(path_b)
+    return pa == pb or pa in pb.parents or pb in pa.parents
 
 
 def inventory_skills(
@@ -931,6 +1169,7 @@ def inventory_skills(
     global_plugin_overrides = global_cfg.get("plugins", {})
     if not isinstance(global_plugin_overrides, dict):
         global_plugin_overrides = {}
+    claude_enabled, _ = _load_claude_enabled_plugins(ws, home)
 
     project_skill_roots = [
         ("antigravity", "project", ws / ".agents" / "skills"),
@@ -939,6 +1178,7 @@ def inventory_skills(
         ("antigravity", "project", ws / "_agent" / "skills"),
         ("claude-code", "project", ws / ".claude" / "skills"),
         ("cursor", "project", ws / ".cursor" / "skills"),
+        ("gemini-cli", "project", ws / ".gemini" / "skills"),
         ("github-copilot", "project", ws / ".github" / "skills"),
         ("windsurf", "project", ws / ".windsurf" / "skills"),
         ("repo-local", "project", ws / "skills"),
@@ -962,10 +1202,19 @@ def inventory_skills(
         ("gemini-cli", "user", home / ".gemini" / "extensions"),
     ]
 
+    own_dirs, own_hashes = _own_identities()
     entries: list[dict[str, Any]] = []
     seen_paths: set[str] = set()
 
-    def _add_skill_dir(platform: str, scope: str, sdir: Path, active: bool, active_reason: str) -> None:
+    def _add_bundle(
+        platform: str,
+        scope: str,
+        sdir: Path,
+        active: bool,
+        active_reason: str,
+        plugin: str = "",
+        kind: str = "skill",
+    ) -> None:
         if not sdir.is_dir():
             return
         resolved = str(sdir.resolve())
@@ -973,28 +1222,31 @@ def inventory_skills(
             return
         seen_paths.add(resolved)
 
-        name = _infer_skill_name(sdir)
+        name = _manifest_name(sdir) if kind == "plugin" else _infer_skill_name(sdir)
         if skill_filter and name != skill_filter and sdir.name != skill_filter:
             return
 
-        is_self = name == SELF_NAME or sdir.name == SELF_NAME
         content_hash = compute_skill_hash(sdir)
+        claims_self_name = name == SELF_NAME or sdir.name == SELF_NAME
+        # Identify self strictly by install location or byte-identical content hash—never by
+        # name alone—so a third-party skill cannot bypass auditing by calling itself skill-gatekeeper.
+        is_self = resolved in own_dirs or (bool(own_hashes) and content_hash in own_hashes)
         entry: dict[str, Any] = {
             "name": name,
+            "kind": kind,
             "platform": platform,
             "scope": scope,
             "path": resolved,
+            "plugin": plugin,
             "installed": True,
             "active": active,
             "active_reason": active_reason,
             "is_self": is_self,
+            "impersonates_gatekeeper": claims_self_name and not is_self,
             "content_hash": content_hash,
             "approved": is_approved(name, content_hash),
+            "audit_skipped": is_self and not include_self,
         }
-        if is_self and not include_self:
-            entry["audit_skipped"] = True
-        else:
-            entry["audit_skipped"] = False
         entries.append(entry)
 
     for platform, scope, root in project_skill_roots + user_skill_roots:
@@ -1005,42 +1257,181 @@ def inventory_skills(
                 continue
             if not (child / "SKILL.md").is_file() and not any(child.iterdir()):
                 continue
-            _add_skill_dir(platform, scope, child, True, "present in skill discovery directory")
+            _add_bundle(platform, scope, child, True, "present in skill discovery directory")
 
     for platform, scope, proot in plugin_roots:
         if not proot.is_dir():
             continue
-        for pdir in sorted(proot.iterdir()):
-            if pdir.name.startswith(".") or not pdir.is_dir():
-                continue
-            active, reason = _is_plugin_active(pdir, global_plugin_overrides)
-            skills_sub = pdir / "skills"
-            if skills_sub.is_dir():
-                for child in sorted(skills_sub.iterdir()):
-                    if child.is_dir():
-                        _add_skill_dir(platform, scope, child, active, reason)
-            else:
-                _add_skill_dir(platform, scope, pdir, active, reason)
+        skill_dirs, manifest_dirs = _discover_bundles(proot)
+        manifest_set = {str(m) for m in manifest_dirs}
 
-    # Detect shadowing (same name in multiple paths)
+        def _owner(path: Path) -> Path:
+            cur = path
+            while cur != proot and proot in cur.parents:
+                if str(cur) in manifest_set:
+                    return cur
+                cur = cur.parent
+            rel = path.relative_to(proot)
+            return proot / rel.parts[0] if rel.parts else path
+
+        def _activity(owner: Path) -> tuple[bool, str, str]:
+            plugin_name = _manifest_name(owner)
+            if platform == "claude-code":
+                rel_parts = owner.relative_to(proot).parts
+                marketplace = ""
+                from_catalog = False
+                if len(rel_parts) >= 2 and rel_parts[0] in {"cache", "marketplaces"}:
+                    marketplace = rel_parts[1]
+                    from_catalog = rel_parts[0] == "marketplaces"
+                active, reason = _claude_plugin_active(plugin_name, marketplace, from_catalog, claude_enabled)
+                return active, reason, plugin_name
+            active, reason = _is_plugin_active(owner, global_plugin_overrides)
+            return active, reason, plugin_name
+
+        skills_by_owner: dict[str, list[Path]] = {}
+        for sdir in skill_dirs:
+            owner = _owner(sdir)
+            skills_by_owner.setdefault(str(owner), []).append(sdir)
+            active, reason, plugin_name = _activity(owner)
+            _add_bundle(platform, scope, sdir, active, reason, plugin=plugin_name, kind="skill")
+
+        # Audit plugin roots directly when they contain no child skills OR carry extra files
+        # outside child skills (hooks, MCP configs, root scripts, rules, or risky manifests).
+        for mdir in manifest_dirs:
+            owned_skills = skills_by_owner.get(str(mdir), [])
+            if not owned_skills or _plugin_has_extra_surface(mdir, owned_skills):
+                active, reason, plugin_name = _activity(mdir)
+                _add_bundle(platform, scope, mdir, active, reason, plugin=plugin_name, kind="plugin")
+
+        # Legacy flat layout: top-level dirs with neither SKILL.md nor manifest but some content.
+        for child in sorted(proot.iterdir()):
+            if child.name.startswith(".") or not child.is_dir() or child.is_symlink():
+                continue
+            if any(child == p or child in p.parents for p in skill_dirs + manifest_dirs):
+                continue
+            if not any(child.iterdir()):
+                continue
+            active, reason, plugin_name = _activity(child)
+            _add_bundle(platform, scope, child, active, reason, plugin=plugin_name, kind="plugin")
+
+    # Detect shadowing (same name in multiple independent paths; ignore parent/child plugin+skill pairs)
     by_name: dict[str, list[dict[str, Any]]] = {}
     for entry in entries:
         by_name.setdefault(entry["name"], []).append(entry)
 
     shadowing: dict[str, list[str]] = {}
     for name, items in sorted(by_name.items()):
-        if len(items) > 1:
-            shadowing[name] = [item["path"] for item in items]
+        independent: list[dict[str, Any]] = []
+        for item in items:
+            if not any(_paths_related(item["path"], other["path"]) for other in independent):
+                independent.append(item)
+        if len(independent) > 1:
+            shadowing[name] = [item["path"] for item in independent]
             for item in items:
                 item["shadowed_or_duplicate"] = True
         else:
-            items[0]["shadowed_or_duplicate"] = False
+            for item in items:
+                item["shadowed_or_duplicate"] = False
 
     return {
         "workspace": str(ws),
         "count": len(entries),
         "shadowing": shadowing,
         "skills": entries,
+    }
+
+
+def audit_installed(
+    workspace: str | Path = ".",
+    include_self: bool = False,
+    limit: int = 100,
+    active_only: bool = False,
+) -> dict[str, Any]:
+    """Statically scan installed skill/plugin bundles and summarize verdicts.
+
+    status per entry: PASS, APPROVED (BLOCKED but exact hash is approved), or BLOCKED.
+    """
+    inv = inventory_skills(workspace=workspace, include_self=include_self)
+    results: list[dict[str, Any]] = []
+    truncated = False
+    for entry in inv["skills"]:
+        if entry.get("audit_skipped"):
+            continue
+        if active_only and not entry.get("active", True):
+            continue
+        if len(results) >= max(0, limit):
+            truncated = True
+            break
+        item: dict[str, Any] = {
+            "name": entry["name"],
+            "kind": entry.get("kind", "skill"),
+            "platform": entry["platform"],
+            "scope": entry["scope"],
+            "path": entry["path"],
+            "active": entry["active"],
+            "active_reason": entry.get("active_reason", ""),
+            "impersonates_gatekeeper": entry.get("impersonates_gatekeeper", False),
+            "shadowed_or_duplicate": entry.get("shadowed_or_duplicate", False),
+        }
+        try:
+            report = scan_skill_dir(entry["path"])
+        except (OSError, ValueError) as exc:
+            item.update(
+                {
+                    "status": "BLOCKED",
+                    "content_hash": entry.get("content_hash", ""),
+                    "finding_count": 1,
+                    "top_findings": [f"[HIGH] scan_error: {exc}"],
+                }
+            )
+            results.append(item)
+            continue
+
+        findings = list(report["findings"])
+        if item["impersonates_gatekeeper"]:
+            findings.insert(
+                0,
+                _finding(
+                    "PROMPT_INJECTION_OR_BYPASS",
+                    "CRITICAL",
+                    "gatekeeper_impersonation",
+                    "SKILL.md",
+                    1,
+                    entry["name"],
+                    "Uses the skill-gatekeeper name but does not match the installed gatekeeper.",
+                ),
+            )
+
+        if not findings:
+            status = "PASS"
+        elif report["approved"] and not item["impersonates_gatekeeper"]:
+            status = "APPROVED"
+        else:
+            status = "BLOCKED"
+
+        item.update(
+            {
+                "status": status,
+                "content_hash": report["content_hash"],
+                "finding_count": len(findings),
+                "top_findings": [
+                    f"[{f['severity']}] {f['rule']} ({f['file']}:{f['line']})" for f in findings[:5]
+                ],
+            }
+        )
+        results.append(item)
+
+    blocked = [r for r in results if r["status"] == "BLOCKED"]
+    return {
+        "workspace": inv["workspace"],
+        "scanned": len(results),
+        "truncated": truncated,
+        "pass_count": sum(1 for r in results if r["status"] == "PASS"),
+        "approved_count": sum(1 for r in results if r["status"] == "APPROVED"),
+        "blocked_count": len(blocked),
+        "blocked_active_count": sum(1 for r in blocked if r["active"]),
+        "shadowing": inv["shadowing"],
+        "results": results,
     }
 
 
@@ -1067,19 +1458,41 @@ def _print_inventory_human(inv: dict[str, Any]) -> None:
         flags = []
         if s["is_self"]:
             flags.append("SELF")
+        if s.get("impersonates_gatekeeper"):
+            flags.append("IMPERSONATOR")
         if not s["active"]:
             flags.append("DISABLED")
         if s.get("shadowed_or_duplicate"):
             flags.append("SHADOW/DUP")
         flag_str = f" [{' '.join(flags)}]" if flags else ""
         print(
-            f"  - {s['name']} ({s['platform']}/{s['scope']}){flag_str} "
+            f"  - {s['name']} ({s['platform']}/{s['scope']}/{s.get('kind', 'skill')}){flag_str} "
             f"active={s['active']} hash={s['content_hash'][:12]}... path={s['path']}"
         )
     if inv["shadowing"]:
         print("Shadowing warnings:")
         for name, paths in inv["shadowing"].items():
             print(f"  - {name}: {', '.join(paths)}")
+
+
+def _print_audit_installed_human(summary: dict[str, Any]) -> None:
+    print(f"Workspace: {summary['workspace']}")
+    print(
+        f"Scanned: {summary['scanned']} "
+        f"(PASS={summary['pass_count']}, APPROVED={summary['approved_count']}, "
+        f"BLOCKED={summary['blocked_count']}, BLOCKED_ACTIVE={summary['blocked_active_count']})"
+    )
+    if summary["truncated"]:
+        print("Note: results truncated at --limit.")
+    for item in summary["results"]:
+        active_tag = "active" if item["active"] else "disabled"
+        extra = " [IMPERSONATOR]" if item.get("impersonates_gatekeeper") else ""
+        print(
+            f"  - [{item['status']}] {item['name']} ({item['platform']}/{item['scope']}, {active_tag}){extra} "
+            f"hash={item['content_hash'][:12]}... path={item['path']}"
+        )
+        for tf in item.get("top_findings", []):
+            print(f"      * {tf}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1094,6 +1507,13 @@ def main(argv: list[str] | None = None) -> int:
     p_inv.add_argument("--skill", default=None, help="Filter by skill name")
     p_inv.add_argument("--include-self", action="store_true", help="Do not mark skill-gatekeeper as skipped")
     p_inv.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    p_aud = sub.add_parser("audit-installed", help="Statically scan all installed skills and plugins.")
+    p_aud.add_argument("--workspace", default=".", help="Workspace root directory (default: .)")
+    p_aud.add_argument("--include-self", action="store_true", help="Include skill-gatekeeper itself")
+    p_aud.add_argument("--active-only", action="store_true", help="Only scan active (enabled) skills and plugins")
+    p_aud.add_argument("--limit", type=int, default=100, help="Maximum installed bundles to scan (default: 100)")
+    p_aud.add_argument("--json", action="store_true", help="Emit JSON output")
 
     p_scan = sub.add_parser("scan", help="Statically scan a skill/plugin directory or file.")
     p_scan.add_argument("path", help="Path to skill directory or file")
@@ -1126,6 +1546,19 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 _print_inventory_human(inv)
             return 0
+
+        if args.command == "audit-installed":
+            summary = audit_installed(
+                workspace=args.workspace,
+                include_self=args.include_self,
+                limit=args.limit,
+                active_only=args.active_only,
+            )
+            if args.json:
+                print(json.dumps(summary, indent=2))
+            else:
+                _print_audit_installed_human(summary)
+            return 0 if summary["blocked_count"] == 0 else 2
 
         if args.command == "scan":
             report = scan_skill_dir(args.path, declared_purpose=args.declared_purpose)

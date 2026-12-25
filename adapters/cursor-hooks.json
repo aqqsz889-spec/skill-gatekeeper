@@ -3,21 +3,21 @@
   "hooks": {
     "sessionStart": [
       {
-        "command": "python3 ./skills/skill-gatekeeper/scripts/gatekeeper_hook.py --platform cursor",
+        "command": "python3 .cursor/skills/skill-gatekeeper/scripts/gatekeeper_hook.py --platform cursor",
         "timeout": 15
       }
     ],
     "beforeShellExecution": [
       {
-        "command": "python3 ./skills/skill-gatekeeper/scripts/gatekeeper_hook.py --platform cursor",
+        "command": "python3 .cursor/skills/skill-gatekeeper/scripts/gatekeeper_hook.py --platform cursor",
         "timeout": 15,
         "failClosed": true
       }
     ],
     "preToolUse": [
       {
-        "matcher": "Shell|Write|Edit|Delete",
-        "command": "python3 ./skills/skill-gatekeeper/scripts/gatekeeper_hook.py --platform cursor",
+        "matcher": "Write|Edit|Delete",
+        "command": "python3 .cursor/skills/skill-gatekeeper/scripts/gatekeeper_hook.py --platform cursor",
         "timeout": 15,
         "failClosed": true
       }

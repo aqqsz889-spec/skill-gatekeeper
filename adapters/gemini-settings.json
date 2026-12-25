@@ -1,0 +1,29 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "name": "skill-gatekeeper-session",
+            "type": "command",
+            "command": "python3 .gemini/skills/skill-gatekeeper/scripts/gatekeeper_hook.py --platform gemini-cli",
+            "timeout": 15000
+          }
+        ]
+      }
+    ],
+    "BeforeTool": [
+      {
+        "matcher": "run_shell_command|write_file|replace",
+        "hooks": [
+          {
+            "name": "skill-gatekeeper-pretool",
+            "type": "command",
+            "command": "python3 .gemini/skills/skill-gatekeeper/scripts/gatekeeper_hook.py --platform gemini-cli",
+            "timeout": 15000
+          }
+        ]
+      }
+    ]
+  }
+}
