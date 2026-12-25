@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Offline, zero-dependency auto-detecting installer for skill-gatekeeper.
 
-Automatically detects which AI coding platforms are present in the workspace,
-user home directory, or PATH (or installs explicitly chosen targets), copies
-local files into each platform's plugin/skill directory, safely merges hook
-configurations without clobbering existing hooks, optionally appends standing
-rules idempotently, and verifies every installed script and hook.
-Makes zero outbound network calls.
+Supports both one-click interactive setup (--interactive, invoked by the
+Windows .bat/.ps1, macOS .command, and Linux .sh launchers) and scriptable
+CLI usage (--target auto|all-detected|<platform>, --scope user|project,
+--detect, --dry-run, --append-rules, --json).
+
+Makes zero outbound network calls and safely merges existing hook JSON configs.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shlex
+import re
 import shutil
 import subprocess
 import sys
@@ -50,12 +50,62 @@ RECOMMENDED_RELEASE_PACK = {
 }
 
 
+def _configure_utf8_io() -> None:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+def _quote_cmd_arg(val: str) -> str:
+    """Quote a command argument using double quotes when needed (safe on Windows CMD, PowerShell, and POSIX)."""
+    if not val:
+        return '""'
+    if re.fullmatch(r"[A-Za-z0-9_./:\\@+-]+", val):
+        return val
+    return '"' + val.replace('"', '\\"') + '"'
+
+
+def _probe_python_cmd(args: list[str]) -> bool:
+    """Verify an interpreter command actually executes Python 3.8+ (avoids Windows Store stubs)."""
+    try:
+        proc = subprocess.run(
+            [*args, "-c", "import sys; raise SystemExit(0 if sys.version_info >= (3, 8) else 1)"],
+            capture_output=True,
+            timeout=10,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _resolve_hook_python(scope: str) -> str:
+    """Return a Python command string guaranteed to work for hooks on the current OS."""
+    if os.name == "nt":
+        if scope == "user":
+            return _quote_cmd_arg(sys.executable)
+        if shutil.which("python") and _probe_python_cmd(["python"]):
+            return "python"
+        if shutil.which("py") and _probe_python_cmd(["py", "-3"]):
+            return "py -3"
+        return _quote_cmd_arg(sys.executable)
+    return "python3"
+
+
+def _build_hook_command(hook_script: str, platform_flag: str, scope: str) -> str:
+    py_cmd = _resolve_hook_python(scope)
+    return f"{py_cmd} {_quote_cmd_arg(hook_script)} --platform {platform_flag}"
+
+
 def _read_version() -> str:
     try:
         data = json.loads((REPO_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
-        return str(data.get("version", "1.2.0")).strip() or "1.2.0"
+        return str(data.get("version", "1.3.0")).strip() or "1.3.0"
     except (OSError, json.JSONDecodeError):
-        return "1.2.0"
+        return "1.3.0"
 
 
 def detect_platforms(
@@ -209,6 +259,31 @@ def _copy_file(src: Path, dst: Path, dry_run: bool, actions: list[str]) -> None:
     shutil.copy2(src, dst)
 
 
+def _patch_plugin_hooks_python(hooks_json: Path, scope: str, dry_run: bool, actions: list[str]) -> None:
+    """On Windows, replace leading `python3 ` in copied plugin hooks.json with a verified Python command."""
+    if os.name != "nt":
+        return
+    py_cmd = _resolve_hook_python(scope)
+    actions.append(f"patch windows python in {hooks_json} -> {py_cmd}")
+    if dry_run or not hooks_json.is_file():
+        return
+    data = json.loads(hooks_json.read_text(encoding="utf-8"))
+
+    def _walk(obj: Any) -> None:
+        if isinstance(obj, dict):
+            cmd = obj.get("command")
+            if isinstance(cmd, str) and cmd.startswith("python3 "):
+                obj["command"] = f"{py_cmd} {cmd[len('python3 '):]}"
+            for v in obj.values():
+                _walk(v)
+        elif isinstance(obj, list):
+            for item in obj:
+                _walk(item)
+
+    _walk(data)
+    hooks_json.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
 def _read_json_or_empty(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
@@ -227,11 +302,12 @@ def _merge_hooks_json(
     template: dict[str, Any],
     hook_cmd_path: str,
     platform_flag: str,
+    scope: str,
     dry_run: bool,
     actions: list[str],
 ) -> None:
     """Merge template['hooks'] into target_json without losing existing user config."""
-    cmd_str = f"python3 {shlex.quote(hook_cmd_path)} --platform {platform_flag}"
+    cmd_str = _build_hook_command(hook_cmd_path, platform_flag, scope)
     patched = json.loads(json.dumps(template))
 
     def _rewrite_cmds(obj: Any) -> None:
@@ -307,6 +383,8 @@ def _verify_install(installed_skill_dir: Path, hook_platform: str | None, ws: Pa
         [sys.executable, str(audit_py), "inventory", "--workspace", str(ws), "--json"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     if inv.returncode != 0:
         raise RuntimeError(f"audit_skill.py inventory failed: {inv.stderr}")
@@ -321,6 +399,8 @@ def _verify_install(installed_skill_dir: Path, hook_platform: str | None, ws: Pa
             input=payload,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         if proc.returncode != 0:
             raise RuntimeError(f"gatekeeper_hook.py failed: {proc.stderr}")
@@ -349,6 +429,7 @@ def install(
         )
         _copy_file(REPO_ROOT / "plugin.json", base / "plugin.json", dry_run, actions)
         _copy_file(REPO_ROOT / "hooks.json", base / "hooks.json", dry_run, actions)
+        _patch_plugin_hooks_python(base / "hooks.json", scope, dry_run, actions)
         _copy_tree(REPO_ROOT / "rules", base / "rules", dry_run, actions)
         _copy_tree(SKILL_SRC, base / "skills" / "skill-gatekeeper", dry_run, actions)
         _copy_file(REPO_ROOT / "LICENSE", base / "LICENSE", dry_run, actions)
@@ -364,6 +445,7 @@ def install(
         )
         _copy_tree(REPO_ROOT / ".claude-plugin", base / ".claude-plugin", dry_run, actions)
         _copy_tree(REPO_ROOT / "hooks", base / "hooks", dry_run, actions)
+        _patch_plugin_hooks_python(base / "hooks" / "hooks.json", scope, dry_run, actions)
         _copy_tree(SKILL_SRC, base / "skills" / "skill-gatekeeper", dry_run, actions)
         _copy_file(REPO_ROOT / "LICENSE", base / "LICENSE", dry_run, actions)
         _copy_file(REPO_ROOT / "README.md", base / "README.md", dry_run, actions)
@@ -388,7 +470,7 @@ def install(
             else str(installed_skill_dir / "scripts" / "gatekeeper_hook.py")
         )
         tpl = json.loads((REPO_ROOT / "adapters" / "codex-hooks.json").read_text(encoding="utf-8"))
-        _merge_hooks_json(hooks_cfg, tpl, hook_script, "codex", dry_run, actions)
+        _merge_hooks_json(hooks_cfg, tpl, hook_script, "codex", scope, dry_run, actions)
         hook_platform = "codex"
         rule_target = (
             (ws / "AGENTS.md") if scope == "project" else (home / ".codex" / "AGENTS.md"),
@@ -409,7 +491,7 @@ def install(
             else str(installed_skill_dir / "scripts" / "gatekeeper_hook.py")
         )
         tpl = json.loads((REPO_ROOT / "adapters" / "cursor-hooks.json").read_text(encoding="utf-8"))
-        _merge_hooks_json(hooks_cfg, tpl, hook_script, "cursor", dry_run, actions)
+        _merge_hooks_json(hooks_cfg, tpl, hook_script, "cursor", scope, dry_run, actions)
         hook_platform = "cursor"
         rule_target = (
             (ws / "AGENTS.md") if scope == "project" else (home / ".cursor" / "AGENTS.md"),
@@ -430,7 +512,7 @@ def install(
             else str(installed_skill_dir / "scripts" / "gatekeeper_hook.py")
         )
         tpl = json.loads((REPO_ROOT / "adapters" / "gemini-settings.json").read_text(encoding="utf-8"))
-        _merge_hooks_json(settings_cfg, tpl, hook_script, "gemini-cli", dry_run, actions)
+        _merge_hooks_json(settings_cfg, tpl, hook_script, "gemini-cli", scope, dry_run, actions)
         hook_platform = "gemini-cli"
         rule_target = (
             (ws / "GEMINI.md") if scope == "project" else (home / ".gemini" / "GEMINI.md"),
@@ -444,7 +526,12 @@ def install(
             else (home / ".copilot" / "skills" / "skill-gatekeeper")
         )
         _copy_tree(SKILL_SRC, installed_skill_dir, dry_run, actions)
-        rule_target = (ws / ".github" / "copilot-instructions.md", REPO_ROOT / "adapters" / "AGENTS.md")
+        rule_target = (
+            (ws / ".github" / "copilot-instructions.md")
+            if scope == "project"
+            else (home / ".copilot" / "AGENTS.md"),
+            REPO_ROOT / "adapters" / "AGENTS.md",
+        )
 
     elif target == "windsurf":
         installed_skill_dir = (
@@ -453,7 +540,12 @@ def install(
             else (home / ".codeium" / "windsurf" / "skills" / "skill-gatekeeper")
         )
         _copy_tree(SKILL_SRC, installed_skill_dir, dry_run, actions)
-        rule_target = (ws / ".windsurfrules", REPO_ROOT / "adapters" / "AGENTS.md")
+        rule_target = (
+            (ws / ".windsurfrules")
+            if scope == "project"
+            else (home / ".codeium" / "windsurf" / "AGENTS.md"),
+            REPO_ROOT / "adapters" / "AGENTS.md",
+        )
 
     elif target == "universal":
         installed_skill_dir = (
@@ -462,7 +554,10 @@ def install(
             else (home / ".agents" / "skills" / "skill-gatekeeper")
         )
         _copy_tree(SKILL_SRC, installed_skill_dir, dry_run, actions)
-        rule_target = (ws / "AGENTS.md", REPO_ROOT / "adapters" / "AGENTS.md")
+        rule_target = (
+            (ws / "AGENTS.md") if scope == "project" else (home / ".agents" / "AGENTS.md"),
+            REPO_ROOT / "adapters" / "AGENTS.md",
+        )
 
     else:
         raise ValueError(f"Unsupported target: {target}")
@@ -487,7 +582,96 @@ def install(
     }
 
 
+def _run_interactive(include_path_binaries: bool = True) -> int:
+    ver = _read_version()
+    home = Path(os.path.expanduser("~")).resolve()
+    print("=" * 62)
+    print(f"  skill-gatekeeper v{ver} - One-Click Cross-AI Setup")
+    print("=" * 62)
+    print()
+
+    detected = detect_platforms(workspace=home, include_path_binaries=include_path_binaries)
+    if detected:
+        print(f"Detected {len(detected)} AI platform(s) on this computer:")
+        for d in detected:
+            print(f"  * {d['target']:12s} ({', '.join(d['reasons'])})")
+    else:
+        print("No specific AI platform folders detected yet.")
+        print("Option [1] will install to the universal path (~/.agents/skills/skill-gatekeeper).")
+
+    print()
+    print("Choose an action (press Enter for [1]):")
+    print("  [1] Install globally for all detected AI platforms (Recommended)")
+    print("  [2] Install into a specific project folder")
+    print("  [3] Preview global install only (dry-run, no files modified)")
+    print("  [4] Audit all currently installed skills right now (read-only)")
+    print("  [5] Exit")
+    print()
+
+    try:
+        choice = input("Select [1-5] (default 1): ").strip() or "1"
+    except (EOFError, KeyboardInterrupt):
+        print("\nCancelled.")
+        return 0
+
+    if choice == "5":
+        print("Exited without changes.")
+        return 0
+
+    if choice == "4":
+        audit_py = SKILL_SRC / "scripts" / "audit_skill.py"
+        print("\nRunning read-only security audit on installed skills...\n")
+        proc = subprocess.run(
+            [sys.executable, str(audit_py), "audit-installed", "--workspace", str(Path.cwd())],
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        return 0 if proc.returncode in (0, 2) else proc.returncode
+
+    if choice in ("1", "3"):
+        dry = choice == "3"
+        chosen = [d["target"] for d in detected] or ["universal"]
+        print(f"\n{'[DRY-RUN] ' if dry else ''}Targets: {', '.join(chosen)} (user/global scope)\n")
+        for t in chosen:
+            res = install(target=t, scope="user", workspace=home, dry_run=dry, append_rules=True)
+            prefix = "[DRY-RUN] " if dry else "[OK] "
+            print(f"{prefix}{res['target']} -> {res['installed_skill_dir']}")
+            for act in res["actions"]:
+                print(f"    {act}")
+        if not dry:
+            print("\nAll installations verified! Restart your AI IDE/CLI if it is currently open.")
+        return 0
+
+    if choice == "2":
+        try:
+            raw_ws = input("Enter or drag-and-drop project folder path: ").strip().strip('"').strip("'")
+        except (EOFError, KeyboardInterrupt):
+            print("\nCancelled.")
+            return 0
+        if not raw_ws:
+            print("No path entered; cancelled.")
+            return 1
+        ws_path = Path(os.path.expanduser(raw_ws)).resolve()
+        if not ws_path.is_dir():
+            print(f"[ERROR] Directory not found: {ws_path}")
+            return 1
+        chosen, _ = _resolve_auto_targets(workspace=ws_path, scope="project", include_path_binaries=include_path_binaries)
+        print(f"\nAuto-selected project target(s) for {ws_path}: {', '.join(chosen)}\n")
+        for t in chosen:
+            res = install(target=t, scope="project", workspace=ws_path, dry_run=False, append_rules=True)
+            print(f"[OK] {res['target']} -> {res['installed_skill_dir']}")
+            for act in res["actions"]:
+                print(f"    {act}")
+        print("\nProject installation verified!")
+        return 0
+
+    print(f"Unrecognized choice: {choice}")
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_utf8_io()
     parser = argparse.ArgumentParser(
         prog="install.py",
         description="Offline zero-dependency auto-detecting installer for skill-gatekeeper.",
@@ -498,6 +682,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Target AI platform(s): 'auto' (default), 'all-detected', or comma-separated list from: "
         + ", ".join(TARGETS),
     )
+    parser.add_argument("--interactive", action="store_true", help="Launch friendly one-click interactive setup menu")
     parser.add_argument("--detect", action="store_true", help="Only detect installed AI platforms and exit")
     parser.add_argument("--no-path-scan", action="store_true", help="Ignore CLI binaries on PATH during platform detection")
     parser.add_argument("--scope", choices=("project", "user"), default="project", help="Install scope (default: project)")
@@ -506,6 +691,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="Preview actions without modifying disk")
     parser.add_argument("--json", action="store_true", help="Emit JSON result")
     args = parser.parse_args(argv)
+
+    if args.interactive:
+        return _run_interactive(include_path_binaries=not args.no_path_scan)
 
     if args.detect:
         detected = detect_platforms(workspace=args.workspace, include_path_binaries=not args.no_path_scan)

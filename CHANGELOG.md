@@ -2,6 +2,21 @@
 
 All notable changes to `skill-gatekeeper` are documented in this file.
 
+## [1.3.0] - 2026-12-25
+
+### One-Click Double-Click Installers & Native Windows Support
+- **Double-click launchers for every OS**:
+  - Windows: `Install-Skill-Gatekeeper.bat` (UTF-8 console, real Python 3.8+ discovery via `py -3`/`python`/`python3` avoiding Windows Store stub, pause-on-finish) and `Install-Skill-Gatekeeper.ps1`.
+  - macOS: `Install-Skill-Gatekeeper.command` (Finder double-clickable with safe error pause).
+  - Linux: `Install-Skill-Gatekeeper.sh` (auto-opens desktop terminal emulator when double-clicked from file managers).
+- **Interactive one-click wizard (`tools/install.py --interactive`)**: Auto-detects all AI platforms on the machine, defaults to global/user installation (`[1]`) on Enter, supports drag-and-drop project folder installation (`[2]`), dry-run preview (`[3]`), and one-click `audit-installed` security sweep (`[4]`).
+- **Native Windows hook & encoding fixes**:
+  - Forced UTF-8 stdin/stdout/stderr reconfiguration across `audit_skill.py`, `gatekeeper_hook.py`, `tools/install.py`, and `tools/build_release.py` (fixes Chinese/multilingual GBK/CP1252 terminal issues).
+  - Replaced POSIX-only single quotes (`shlex.quote`) with Windows-safe double quotes (`_quote_cmd_arg`) for paths with spaces in generated hook commands and manual terminal instructions.
+  - Resolved real Windows Python interpreter (`sys.executable` for user scope, verified `python`/`py -3` for project scope) and patched copied plugin `hooks.json` files on Windows.
+- **Dedicated one-click release packages**: Added `skill-gatekeeper-v1.3.0-windows-oneclick.zip`, `skill-gatekeeper-v1.3.0-macos-linux-oneclick.zip`, and `skill-gatekeeper-v1.3.0-macos-linux-oneclick.tar.gz` (15 verified assets total) plus `.gitattributes` line-ending enforcement.
+- **Native Windows CI**: Added `windows-latest` (Python 3.10 / 3.12 / 3.13 + live `Install-Skill-Gatekeeper.bat` test) to `.github/workflows/test.yml`.
+
 ## [1.2.0] - 2026-12-25
 
 ### Security & Multi-Language Coverage

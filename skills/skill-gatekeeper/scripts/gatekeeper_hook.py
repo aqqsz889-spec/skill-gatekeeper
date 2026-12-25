@@ -41,8 +41,18 @@ import audit_skill  # noqa: E402
 import rules  # noqa: E402
 import shell_parser as sp  # noqa: E402
 
+def _quote_cmd_arg(val: str) -> str:
+    """Quote a CLI argument safely for both POSIX shells and Windows CMD/PowerShell (never single quotes)."""
+    if not val:
+        return '""'
+    if re.fullmatch(r"[A-Za-z0-9_./:\\@+-]+", val):
+        return val
+    return '"' + val.replace('"', '\\"') + '"'
+
+
+_PYTHON_CMD = "python" if os.name == "nt" else "python3"
 AUDIT_SCRIPT_PATH = str(SCRIPT_DIR / "audit_skill.py")
-AUDIT_CMD_PREFIX = f"python3 {shlex.quote(AUDIT_SCRIPT_PATH)}"
+AUDIT_CMD_PREFIX = f"{_PYTHON_CMD} {_quote_cmd_arg(AUDIT_SCRIPT_PATH)}"
 OWN_SKILL_DIR = SCRIPT_DIR.parent
 
 MAX_SHELL_RECURSION = 4
@@ -182,20 +192,27 @@ def _is_host_config_path(raw_path: str) -> bool:
     return bool(rules.HOST_CONFIG_PATH_RE.search(_norm_path(raw_path)))
 
 
+def _canon_cmp_path(raw_path: str) -> str:
+    expanded = os.path.expanduser(raw_path.strip())
+    try:
+        resolved = str(Path(expanded).resolve())
+    except OSError:
+        resolved = os.path.normpath(expanded)
+    return os.path.normcase(resolved).replace("\\", "/").rstrip("/")
+
+
 def _is_protected_self_path(raw_path: str) -> bool:
     norm = _norm_path(raw_path)
     if rules.PROTECTED_SELF_PATH_RE.search(norm):
         return True
-    try:
-        cand = Path(os.path.normpath(norm))
-        if cand == OWN_SKILL_DIR or OWN_SKILL_DIR in cand.parents:
-            return True
-    except OSError:
-        pass
+    cand_cmp = _canon_cmp_path(raw_path)
+    own_cmp = _canon_cmp_path(str(OWN_SKILL_DIR))
+    if own_cmp and (cand_cmp == own_cmp or cand_cmp.startswith(own_cmp + "/")):
+        return True
     env_state = os.environ.get("SKILL_GATEKEEPER_STATE_DIR")
     if env_state:
-        state_norm = _norm_path(env_state).rstrip("/")
-        if state_norm and (norm == state_norm or norm.startswith(state_norm + "/")):
+        state_cmp = _canon_cmp_path(env_state)
+        if state_cmp and (cand_cmp == state_cmp or cand_cmp.startswith(state_cmp + "/")):
             return True
     return False
 
@@ -467,7 +484,7 @@ def _format_block_reason(
         f"least-privilege audit. Findings: {summary}. "
         f"Alert the user first with full evidence before retrying. "
         f"If the user explicitly approves this exact version, run as a standalone command: "
-        f"{AUDIT_CMD_PREFIX} approve {shlex.quote(skill_name)} --hash {content_hash}"
+        f"{AUDIT_CMD_PREFIX} approve {_quote_cmd_arg(skill_name)} --hash {content_hash}"
     )
 
 
@@ -481,7 +498,7 @@ def _format_quarantine_write_reason(
     return (
         f"BLOCKED by skill-gatekeeper ({action}): direct write into an active skill/plugin "
         f"directory for '{skill_name}' is not allowed. Findings: {summary}. "
-        f"Stage the complete bundle in {staged}, run '{AUDIT_CMD_PREFIX} scan {shlex.quote(staged)} --json', "
+        f"Stage the complete bundle in {staged}, run '{AUDIT_CMD_PREFIX} scan {_quote_cmd_arg(staged)} --json', "
         "alert the user with full evidence, record bundle approval if the user consents, "
         "and install with 'cp -r'."
     )
@@ -1522,6 +1539,7 @@ def _fail_closed_fallback(raw: str, platform: str, event: str, exc: Exception) -
 
 
 def main(argv: list[str] | None = None) -> int:
+    audit_skill._configure_utf8_io()
     parser = argparse.ArgumentParser(
         prog="gatekeeper_hook.py",
         description="Universal hard-blocking lifecycle hook for skill-gatekeeper.",

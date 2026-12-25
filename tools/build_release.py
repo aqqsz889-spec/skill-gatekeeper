@@ -2,13 +2,14 @@
 """Deterministic multi-format release packager for skill-gatekeeper.
 
 Zero external dependencies (Python 3 stdlib only). Builds ready-to-download
-archives (.zip, .tar.gz, .skill, per-platform packs, plain-text web prompt)
-plus SHA256SUMS.txt and verifies every archive when --verify is passed.
+one-click OS bundles (Windows, macOS/Linux) plus portable .zip, .tar.gz,
+.skill, per-platform packs, plain-text web prompt, and SHA256SUMS.txt.
 """
 
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import io
 import json
@@ -26,24 +27,46 @@ FIXED_ZIP_DATE = (2026, 1, 1, 0, 0, 0)
 
 IGNORED_NAMES = {".git", "__pycache__", "dist", ".DS_Store", ".skill-gatekeeper-staging"}
 IGNORED_SUFFIXES = {".pyc", ".pyo"}
+EXECUTABLE_SUFFIXES = {".py", ".sh", ".command"}
+CRLF_SUFFIXES = {".bat", ".cmd", ".ps1"}
+
+
+def _configure_utf8_io() -> None:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
 
 
 def _read_version() -> str:
     manifest = REPO_ROOT / ".claude-plugin" / "plugin.json"
     data = json.loads(manifest.read_text(encoding="utf-8"))
-    ver = str(data.get("version", "1.1.0")).strip()
+    ver = str(data.get("version", "1.3.0")).strip()
     if not ver:
         raise ValueError("Missing version in .claude-plugin/plugin.json")
     return ver
 
 
 def _is_executable(path: Path) -> bool:
-    if path.suffix in {".py", ".sh"}:
+    if path.suffix.lower() in EXECUTABLE_SUFFIXES:
         return True
     try:
         return bool(os.stat(path).st_mode & stat.S_IXUSR)
     except OSError:
         return False
+
+
+def _read_normalized_bytes(path: Path) -> bytes:
+    raw = path.read_bytes()
+    suf = path.suffix.lower()
+    if suf in CRLF_SUFFIXES:
+        return raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    if suf in {".sh", ".command", ".py", ".json", ".md", ".yml", ".yaml"}:
+        return raw.replace(b"\r\n", b"\n")
+    return raw
 
 
 def _collect_tree(src_root: Path, arc_prefix: str) -> list[tuple[str, bytes, bool]]:
@@ -58,14 +81,14 @@ def _collect_tree(src_root: Path, arc_prefix: str) -> list[tuple[str, bytes, boo
             fpath = dp / fname
             rel = fpath.relative_to(src_root).as_posix()
             arcname = f"{arc_prefix}/{rel}" if arc_prefix else rel
-            items.append((arcname, fpath.read_bytes(), _is_executable(fpath)))
+            items.append((arcname, _read_normalized_bytes(fpath), _is_executable(fpath)))
     items.sort(key=lambda x: x[0])
     return items
 
 
 def _collect_file(rel_path: str, arcname: str) -> tuple[str, bytes, bool]:
     fpath = REPO_ROOT / rel_path
-    return (arcname, fpath.read_bytes(), _is_executable(fpath))
+    return (arcname, _read_normalized_bytes(fpath), _is_executable(fpath))
 
 
 def _write_zip(dest: Path, entries: list[tuple[str, bytes, bool]]) -> None:
@@ -82,9 +105,6 @@ def _write_zip(dest: Path, entries: list[tuple[str, bytes, bool]]) -> None:
 def _write_targz(dest: Path, entries: list[tuple[str, bytes, bool]]) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     with open(dest, "wb") as raw_fh:
-        # Use gzip with fixed mtime for reproducible builds
-        import gzip
-
         with gzip.GzipFile(filename="", mode="wb", fileobj=raw_fh, mtime=FIXED_MTIME) as gz:
             with tarfile.open(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as tf:
                 for arcname, data, executable in sorted(entries, key=lambda x: x[0]):
@@ -118,6 +138,25 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _oneclick_core_entries(prefix_dir: str) -> list[tuple[str, bytes, bool]]:
+    """Shared files needed by both Windows and macOS/Linux one-click installer packages."""
+    return (
+        [
+            _collect_file("plugin.json", f"{prefix_dir}/plugin.json"),
+            _collect_file("hooks.json", f"{prefix_dir}/hooks.json"),
+            _collect_file("tools/install.py", f"{prefix_dir}/tools/install.py"),
+            _collect_file("LICENSE", f"{prefix_dir}/LICENSE"),
+            _collect_file("README.md", f"{prefix_dir}/README.md"),
+            _collect_file("SECURITY.md", f"{prefix_dir}/SECURITY.md"),
+        ]
+        + _collect_tree(REPO_ROOT / ".claude-plugin", f"{prefix_dir}/.claude-plugin")
+        + _collect_tree(REPO_ROOT / "hooks", f"{prefix_dir}/hooks")
+        + _collect_tree(REPO_ROOT / "rules", f"{prefix_dir}/rules")
+        + _collect_tree(REPO_ROOT / "adapters", f"{prefix_dir}/adapters")
+        + _collect_tree(REPO_ROOT / "skills", f"{prefix_dir}/skills")
+    )
+
+
 def build_all(out_dir: Path, version: str | None = None) -> list[Path]:
     ver = version or _read_version()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -125,14 +164,56 @@ def build_all(out_dir: Path, version: str | None = None) -> list[Path]:
 
     skill_src = REPO_ROOT / "skills" / "skill-gatekeeper"
 
-    # 1. Full bundle (.zip + .tar.gz)
+    # 1. Windows one-click double-click package (.zip)
+    win_readme = (
+        "skill-gatekeeper for Windows (One-Click)\r\n"
+        "========================================\r\n\r\n"
+        "1. Extract this entire ZIP file to any folder.\r\n"
+        "2. Double-click  Install-Skill-Gatekeeper.bat\r\n"
+        "   (Or right-click Install-Skill-Gatekeeper.ps1 -> Run with PowerShell)\r\n"
+        "3. Press Enter to auto-detect your AI tools (Antigravity, Claude Code, Codex,\r\n"
+        "   Cursor, Gemini CLI, Copilot, Windsurf) and install + verify automatically.\r\n\r\n"
+        "Requires Python 3.8+ (the launcher guides you if Python is not installed yet).\r\n"
+    ).encode("utf-8")
+    win_entries = _oneclick_core_entries("skill-gatekeeper") + [
+        _collect_file("Install-Skill-Gatekeeper.bat", "skill-gatekeeper/Install-Skill-Gatekeeper.bat"),
+        _collect_file("Install-Skill-Gatekeeper.ps1", "skill-gatekeeper/Install-Skill-Gatekeeper.ps1"),
+        ("skill-gatekeeper/README-WINDOWS.txt", win_readme, False),
+    ]
+    win_zip = out_dir / f"{prefix}-windows-oneclick.zip"
+    _write_zip(win_zip, win_entries)
+
+    # 2. macOS & Linux one-click double-click packages (.zip + .tar.gz)
+    unix_readme = (
+        "skill-gatekeeper for macOS & Linux (One-Click)\n"
+        "==============================================\n\n"
+        "macOS:\n"
+        "  1. Unzip this archive.\n"
+        "  2. Double-click Install-Skill-Gatekeeper.command (on first launch, if macOS\n"
+        "     asks, right-click -> Open).\n\n"
+        "Linux:\n"
+        "  1. Extract this archive.\n"
+        "  2. Double-click Install-Skill-Gatekeeper.sh (or run ./Install-Skill-Gatekeeper.sh).\n\n"
+        "Press Enter at the menu to auto-detect all installed AI platforms and set them up.\n"
+    ).encode("utf-8")
+    unix_entries = _oneclick_core_entries("skill-gatekeeper") + [
+        _collect_file("Install-Skill-Gatekeeper.command", "skill-gatekeeper/Install-Skill-Gatekeeper.command"),
+        _collect_file("Install-Skill-Gatekeeper.sh", "skill-gatekeeper/Install-Skill-Gatekeeper.sh"),
+        ("skill-gatekeeper/README-MACOS-LINUX.txt", unix_readme, False),
+    ]
+    unix_zip = out_dir / f"{prefix}-macos-linux-oneclick.zip"
+    unix_tgz = out_dir / f"{prefix}-macos-linux-oneclick.tar.gz"
+    _write_zip(unix_zip, unix_entries)
+    _write_targz(unix_tgz, unix_entries)
+
+    # 3. Full bundle (.zip + .tar.gz) — includes all launchers, tools, tests, and docs
     full_entries = _collect_tree(REPO_ROOT, "skill-gatekeeper")
     full_zip = out_dir / f"{prefix}-full.zip"
     full_tgz = out_dir / f"{prefix}-full.tar.gz"
     _write_zip(full_zip, full_entries)
     _write_targz(full_tgz, full_entries)
 
-    # 2. Skill-only bundle (.zip + .tar.gz + .skill)
+    # 4. Skill-only bundle (.zip + .tar.gz + .skill)
     skill_entries = _collect_tree(skill_src, "skill-gatekeeper")
     skill_zip = out_dir / f"{prefix}-skill-only.zip"
     skill_tgz = out_dir / f"{prefix}-skill-only.tar.gz"
@@ -141,7 +222,7 @@ def build_all(out_dir: Path, version: str | None = None) -> list[Path]:
     _write_targz(skill_tgz, skill_entries)
     _write_zip(skill_pkg, skill_entries)
 
-    # 3. Antigravity ready-to-drop plugin zip
+    # 5. Antigravity ready-to-drop plugin zip
     ag_entries = (
         [
             _collect_file("plugin.json", "skill-gatekeeper/plugin.json"),
@@ -156,7 +237,7 @@ def build_all(out_dir: Path, version: str | None = None) -> list[Path]:
     ag_zip = out_dir / f"{prefix}-antigravity-plugin.zip"
     _write_zip(ag_zip, ag_entries)
 
-    # 4. Claude Code ready-to-drop plugin zip
+    # 6. Claude Code ready-to-drop plugin zip
     cc_entries = (
         [
             _collect_file(".claude-plugin/plugin.json", "skill-gatekeeper/.claude-plugin/plugin.json"),
@@ -172,12 +253,12 @@ def build_all(out_dir: Path, version: str | None = None) -> list[Path]:
     cc_zip = out_dir / f"{prefix}-claude-plugin.zip"
     _write_zip(cc_zip, cc_entries)
 
-    # 5. Cursor drop-in project pack
+    # 7. Cursor drop-in project pack
     cursor_readme = (
         "skill-gatekeeper Cursor Pack\n"
         "============================\n\n"
         "1. Extract this archive in your project root (creates .cursor/skills/skill-gatekeeper/ and .cursor/hooks.json).\n"
-        "   If you already have a .cursor/hooks.json, merge its hooks entries instead of overwriting.\n"
+        "   On Windows, use skill-gatekeeper-windows-oneclick.zip instead so the hook uses your verified Python path.\n"
         "2. Append SKILL_GATEKEEPER_AGENTS_SNIPPET.md to your AGENTS.md (or .cursor/rules/).\n"
         "3. Verify: python3 .cursor/skills/skill-gatekeeper/scripts/audit_skill.py audit-installed --workspace .\n"
     ).encode("utf-8")
@@ -193,16 +274,15 @@ def build_all(out_dir: Path, version: str | None = None) -> list[Path]:
     cursor_zip = out_dir / f"{prefix}-cursor-pack.zip"
     _write_zip(cursor_zip, cursor_entries)
 
-    # 6. OpenAI Codex drop-in project pack
+    # 8. OpenAI Codex drop-in project pack
     codex_readme = (
         "skill-gatekeeper OpenAI Codex Pack\n"
         "==================================\n\n"
         "1. Extract this archive in your project root (creates .agents/skills/skill-gatekeeper/ and .codex/hooks.json).\n"
-        "   If you already have a .codex/hooks.json, merge its hooks entries instead of overwriting.\n"
+        "   On Windows, use skill-gatekeeper-windows-oneclick.zip instead so the hook uses your verified Python path.\n"
         "2. Append SKILL_GATEKEEPER_AGENTS_SNIPPET.md to your AGENTS.md.\n"
         "3. Note: Codex PreToolUse does not enforce 'ask', so confirmation-gated commands deny and print\n"
         "   the exact command for you to run manually in your terminal.\n"
-        "4. Verify: python3 .agents/skills/skill-gatekeeper/scripts/audit_skill.py audit-installed --workspace .\n"
     ).encode("utf-8")
     codex_entries = (
         _collect_tree(skill_src, ".agents/skills/skill-gatekeeper")
@@ -216,18 +296,15 @@ def build_all(out_dir: Path, version: str | None = None) -> list[Path]:
     codex_zip = out_dir / f"{prefix}-codex-pack.zip"
     _write_zip(codex_zip, codex_entries)
 
-    # 7. Gemini CLI drop-in project pack
+    # 9. Gemini CLI drop-in project pack
     gemini_readme = (
         "skill-gatekeeper Gemini CLI Pack\n"
         "================================\n\n"
         "1. Extract this archive in your project root (creates .gemini/skills/skill-gatekeeper/\n"
         "   and .gemini/settings.skill-gatekeeper.json).\n"
-        "2. Merge .gemini/settings.skill-gatekeeper.json into your .gemini/settings.json\n"
-        "   (or rename it to .gemini/settings.json if you do not have one yet).\n"
+        "   On Windows, use skill-gatekeeper-windows-oneclick.zip instead so the hook uses your verified Python path.\n"
+        "2. Merge .gemini/settings.skill-gatekeeper.json into your .gemini/settings.json.\n"
         "3. Append SKILL_GATEKEEPER_GEMINI_SNIPPET.md to your GEMINI.md.\n"
-        "4. Note: Gemini CLI BeforeTool does not support interactive 'ask', so confirmation-gated\n"
-        "   commands deny and print the exact command for you to run manually in your terminal.\n"
-        "5. Verify: python3 .gemini/skills/skill-gatekeeper/scripts/audit_skill.py audit-installed --workspace .\n"
     ).encode("utf-8")
     gemini_entries = (
         _collect_tree(skill_src, ".gemini/skills/skill-gatekeeper")
@@ -241,11 +318,14 @@ def build_all(out_dir: Path, version: str | None = None) -> list[Path]:
     gemini_zip = out_dir / f"{prefix}-gemini-pack.zip"
     _write_zip(gemini_zip, gemini_entries)
 
-    # 8. Universal web/chat/API plain-text prompt
+    # 10. Universal web/chat/API plain-text prompt
     web_prompt = out_dir / f"{prefix}-web-prompt.txt"
     web_prompt.write_bytes(_extract_web_prompt())
 
     artifacts = [
+        win_zip,
+        unix_zip,
+        unix_tgz,
         full_zip,
         full_tgz,
         skill_zip,
@@ -259,7 +339,7 @@ def build_all(out_dir: Path, version: str | None = None) -> list[Path]:
         web_prompt,
     ]
 
-    # 9. SHA256SUMS.txt
+    # 11. SHA256SUMS.txt
     sums_lines = [f"{_sha256_file(p)}  {p.name}" for p in sorted(artifacts, key=lambda x: x.name)]
     sums_file = out_dir / "SHA256SUMS.txt"
     sums_file.write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
@@ -273,10 +353,10 @@ def verify_release(out_dir: Path) -> None:
         raise FileNotFoundError(f"Missing {sums_file}")
 
     expected_scripts = {
-        "audit_skill.py": (REPO_ROOT / "skills" / "skill-gatekeeper" / "scripts" / "audit_skill.py").read_bytes(),
-        "gatekeeper_hook.py": (REPO_ROOT / "skills" / "skill-gatekeeper" / "scripts" / "gatekeeper_hook.py").read_bytes(),
-        "rules.py": (REPO_ROOT / "skills" / "skill-gatekeeper" / "scripts" / "rules.py").read_bytes(),
-        "shell_parser.py": (REPO_ROOT / "skills" / "skill-gatekeeper" / "scripts" / "shell_parser.py").read_bytes(),
+        "audit_skill.py": _read_normalized_bytes(REPO_ROOT / "skills" / "skill-gatekeeper" / "scripts" / "audit_skill.py"),
+        "gatekeeper_hook.py": _read_normalized_bytes(REPO_ROOT / "skills" / "skill-gatekeeper" / "scripts" / "gatekeeper_hook.py"),
+        "rules.py": _read_normalized_bytes(REPO_ROOT / "skills" / "skill-gatekeeper" / "scripts" / "rules.py"),
+        "shell_parser.py": _read_normalized_bytes(REPO_ROOT / "skills" / "skill-gatekeeper" / "scripts" / "shell_parser.py"),
     }
 
     lines = [ln.strip() for ln in sums_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
@@ -294,12 +374,14 @@ def verify_release(out_dir: Path) -> None:
 
         if name.endswith((".zip", ".skill")):
             with zipfile.ZipFile(fpath, "r") as zf:
-                names = zf.namelist()
-                if not names:
+                infos = zf.infolist()
+                if not infos:
                     raise ValueError(f"Empty zip archive: {name}")
                 has_skill_md = False
                 seen_scripts: set[str] = set()
-                for member in names:
+                member_names = {zi.filename for zi in infos}
+                for zi in infos:
+                    member = zi.filename
                     if member.startswith("/") or ".." in Path(member).parts:
                         raise ValueError(f"Unsafe member path {member!r} in {name}")
                     raw = zf.read(member)
@@ -307,6 +389,12 @@ def verify_release(out_dir: Path) -> None:
                         json.loads(raw.decode("utf-8"))
                     if member.endswith("/SKILL.md") or member == "SKILL.md":
                         has_skill_md = True
+                    if member.endswith(".bat") and b"\r\n" not in raw:
+                        raise ValueError(f"Windows launcher {member} in {name} must use CRLF")
+                    if member.endswith((".command", ".sh")):
+                        mode = (zi.external_attr >> 16) & 0o777
+                        if not (mode & 0o111):
+                            raise ValueError(f"POSIX launcher {member} in {name} missing executable bit")
                     base = Path(member).name
                     if base in expected_scripts and "/scripts/" in f"/{member}":
                         if raw != expected_scripts[base]:
@@ -314,6 +402,10 @@ def verify_release(out_dir: Path) -> None:
                         seen_scripts.add(base)
                 if not has_skill_md or seen_scripts != set(expected_scripts):
                     raise ValueError(f"Archive {name} missing core skill files (found scripts: {sorted(seen_scripts)})")
+                if "windows-oneclick" in name and "skill-gatekeeper/Install-Skill-Gatekeeper.bat" not in member_names:
+                    raise ValueError(f"{name} missing Install-Skill-Gatekeeper.bat")
+                if "macos-linux-oneclick" in name and "skill-gatekeeper/Install-Skill-Gatekeeper.command" not in member_names:
+                    raise ValueError(f"{name} missing Install-Skill-Gatekeeper.command")
 
         elif name.endswith(".tar.gz"):
             with tarfile.open(fpath, "r:gz") as tf:
@@ -325,6 +417,8 @@ def verify_release(out_dir: Path) -> None:
                 for ti in members:
                     if ti.name.startswith("/") or ".." in Path(ti.name).parts:
                         raise ValueError(f"Unsafe member path {ti.name!r} in {name}")
+                    if ti.name.endswith((".command", ".sh")) and not (ti.mode & 0o111):
+                        raise ValueError(f"POSIX launcher {ti.name} in {name} missing executable bit")
                     fh = tf.extractfile(ti)
                     if fh is None:
                         continue
@@ -348,6 +442,7 @@ def verify_release(out_dir: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _configure_utf8_io()
     parser = argparse.ArgumentParser(
         prog="build_release.py",
         description="Build and verify deterministic multi-format release archives for skill-gatekeeper.",
@@ -367,7 +462,7 @@ def main(argv: list[str] | None = None) -> int:
 
     for p in artifacts:
         size = p.stat().st_size
-        print(f"OK  {p.name:48s}  {size:8d} bytes")
+        print(f"OK  {p.name:52s}  {size:8d} bytes")
     return 0
 
 

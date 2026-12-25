@@ -1195,7 +1195,18 @@ def _print_audit_installed_human(summary: dict[str, Any]) -> None:
             print(f"      * {tf}")
 
 
+def _configure_utf8_io() -> None:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_utf8_io()
     parser = argparse.ArgumentParser(
         prog="audit_skill.py",
         description="Zero-dependency read-only skill auditor, inventory checker, and approval ledger.",

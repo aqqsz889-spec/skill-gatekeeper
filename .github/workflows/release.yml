@@ -56,8 +56,13 @@ jobs:
 
           Universal cross-AI master gatekeeper for agent skills and plugins. Zero external dependencies (Python 3.8+ stdlib only), zero telemetry, strict block-first enforcement.
 
-          ### Ready-to-Download Packages
-          - **Full repo + offline installer (`tools/install.py`)**: `skill-gatekeeper-v{ver}-full.zip` / `skill-gatekeeper-v{ver}-full.tar.gz`
+          ### One-Click Double-Click Packages (Recommended)
+          - **Windows (unzip & double-click `Install-Skill-Gatekeeper.bat`)**: `skill-gatekeeper-v{ver}-windows-oneclick.zip`
+          - **macOS (unzip & double-click `Install-Skill-Gatekeeper.command`)**: `skill-gatekeeper-v{ver}-macos-linux-oneclick.zip`
+          - **Linux (extract & double-click `Install-Skill-Gatekeeper.sh`)**: `skill-gatekeeper-v{ver}-macos-linux-oneclick.tar.gz`
+
+          ### Additional Formats & Platform Packs
+          - **Full repo + all launchers + tests**: `skill-gatekeeper-v{ver}-full.zip` / `skill-gatekeeper-v{ver}-full.tar.gz`
           - **Portable skill folder only**: `skill-gatekeeper-v{ver}-skill-only.zip` / `skill-gatekeeper-v{ver}-skill-only.tar.gz`
           - **Standard `.skill` package**: `skill-gatekeeper-v{ver}.skill`
           - **Antigravity plugin**: `skill-gatekeeper-v{ver}-antigravity-plugin.zip`

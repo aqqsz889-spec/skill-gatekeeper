@@ -9,26 +9,44 @@ scripts/pipelines so the user decides, alerts with concrete evidence + SHA-256
 hash + source context, and resumes queued skills only after explicit per-skill
 consent.
 
-> **Pure English · Zero telemetry · Zero external dependencies (Python 3.8+ stdlib only) · Strict block-first enforcement**
+> **Pure English · Zero telemetry · Zero external dependencies (Python 3.8+ stdlib only) · Strict block-first enforcement · Native Windows / macOS / Linux one-click setup**
 
 ---
 
-## Download Ready-to-Use Packages
+## One-Click Double-Click Setup (All Operating Systems)
 
-Download pre-built archives (with `SHA256SUMS.txt` verification) directly from
-**[GitHub Releases (`latest`)](https://github.com/aqqsz889-spec/skill-gatekeeper/releases/latest)**:
+Download your OS bundle from **[GitHub Releases (`latest`)](https://github.com/aqqsz889-spec/skill-gatekeeper/releases/latest)**, unzip it, and **double-click**:
+
+| OS | Download | Double-Click File | What Happens |
+| --- | --- | --- | --- |
+| **Windows 10 / 11** | `skill-gatekeeper-v1.3.0-windows-oneclick.zip` | **`Install-Skill-Gatekeeper.bat`** *(or right-click `Install-Skill-Gatekeeper.ps1` → Run with PowerShell)* | Auto-finds Python 3.8+ (avoids Windows Store stub), sets UTF-8 console, opens friendly 1-click menu |
+| **macOS** | `skill-gatekeeper-v1.3.0-macos-linux-oneclick.zip` | **`Install-Skill-Gatekeeper.command`** *(first time: right-click → Open if macOS prompts)* | Opens Terminal automatically, auto-detects installed AI tools, installs & verifies |
+| **Linux** | `skill-gatekeeper-v1.3.0-macos-linux-oneclick.tar.gz` | **`Install-Skill-Gatekeeper.sh`** *(or `./Install-Skill-Gatekeeper.sh`)* | Auto-opens your desktop terminal emulator, detects AI tools, installs & verifies |
+
+Inside the one-click menu, just press **`Enter`** (Option `[1]`) to auto-detect all AI platforms on your machine (Antigravity, Claude Code, OpenAI Codex, Cursor, Gemini CLI, GitHub Copilot, Windsurf — or universal fallback), install hooks + rules safely, and self-verify. You can also choose:
+- **`[2]`** Install into a specific project folder (supports drag-and-drop folder paths)
+- **`[3]`** Dry-run preview (zero files modified)
+- **`[4]`** Run a read-only security audit on all currently installed skills right now
+
+---
+
+## All Ready-to-Use Release Packages (`v1.3.0`)
+
+Every release ships with `SHA256SUMS.txt` verification on **[GitHub Releases (`latest`)](https://github.com/aqqsz889-spec/skill-gatekeeper/releases/latest)**:
 
 | Package | Best For | Direct Contents |
 | --- | --- | --- |
-| `skill-gatekeeper-v1.2.0-full.zip` / `.tar.gz` | Full repo bundle + auto-detecting offline installer (`tools/install.py`) | Everything (plugins, hooks, adapters, auto-installer, tests, docs) |
-| `skill-gatekeeper-v1.2.0-skill-only.zip` / `.tar.gz` | Portable skill drop-in (`.agents/skills/`, `.claude/skills/`, `.cursor/skills/`, `.gemini/skills/`, `.github/skills/`, `.windsurf/skills/`) | `skill-gatekeeper/` (`SKILL.md`, `references/`, `scripts/`) |
-| `skill-gatekeeper-v1.2.0.skill` | Platforms & uploaders accepting `.skill` packages | Standard `.skill` archive of `skill-gatekeeper/` |
-| `skill-gatekeeper-v1.2.0-antigravity-plugin.zip` | **Antigravity** plugin (extract into `.agents/plugins/` or `~/.gemini/config/plugins/`) | `plugin.json`, `hooks.json`, `rules/AGENTS.md`, `skills/skill-gatekeeper/` |
-| `skill-gatekeeper-v1.2.0-claude-plugin.zip` | **Claude Code** plugin | `.claude-plugin/`, `hooks/hooks.json`, `skills/skill-gatekeeper/`, `adapters/CLAUDE.md` |
-| `skill-gatekeeper-v1.2.0-cursor-pack.zip` | **Cursor** project overlay (extract into project root) | `.cursor/skills/skill-gatekeeper/`, `.cursor/hooks.json`, rule snippet |
-| `skill-gatekeeper-v1.2.0-codex-pack.zip` | **OpenAI Codex** project overlay (extract into project root) | `.agents/skills/skill-gatekeeper/`, `.codex/hooks.json`, rule snippet |
-| `skill-gatekeeper-v1.2.0-gemini-pack.zip` | **Gemini CLI** project overlay (extract into project root) | `.gemini/skills/skill-gatekeeper/`, `.gemini/settings.skill-gatekeeper.json`, rule snippet |
-| `skill-gatekeeper-v1.2.0-web-prompt.txt` | **ChatGPT / Claude.ai / Gemini Web / Local LLMs** | Plain-text universal system prompt (copy-paste directly) |
+| `skill-gatekeeper-v1.3.0-windows-oneclick.zip` | **Windows** one-click double-click setup | `Install-Skill-Gatekeeper.bat`, `Install-Skill-Gatekeeper.ps1`, `README-WINDOWS.txt`, auto-installer, plugins, hooks, adapters, skill |
+| `skill-gatekeeper-v1.3.0-macos-linux-oneclick.zip` / `.tar.gz` | **macOS / Linux** one-click double-click setup | `Install-Skill-Gatekeeper.command`, `Install-Skill-Gatekeeper.sh`, `README-MACOS-LINUX.txt`, auto-installer, plugins, hooks, adapters, skill |
+| `skill-gatekeeper-v1.3.0-full.zip` / `.tar.gz` | Full source repo + all OS launchers + test suite | Everything (launchers, plugins, hooks, adapters, auto-installer, tests, docs) |
+| `skill-gatekeeper-v1.3.0-skill-only.zip` / `.tar.gz` | Portable skill drop-in (`.agents/skills/`, `.claude/skills/`, `.cursor/skills/`, `.gemini/skills/`, `.github/skills/`, `.windsurf/skills/`) | `skill-gatekeeper/` (`SKILL.md`, `references/`, `scripts/`) |
+| `skill-gatekeeper-v1.3.0.skill` | Platforms & uploaders accepting `.skill` packages | Standard `.skill` archive of `skill-gatekeeper/` |
+| `skill-gatekeeper-v1.3.0-antigravity-plugin.zip` | **Antigravity** plugin (extract into `.agents/plugins/` or `~/.gemini/config/plugins/`) | `plugin.json`, `hooks.json`, `rules/AGENTS.md`, `skills/skill-gatekeeper/` |
+| `skill-gatekeeper-v1.3.0-claude-plugin.zip` | **Claude Code** plugin | `.claude-plugin/`, `hooks/hooks.json`, `skills/skill-gatekeeper/`, `adapters/CLAUDE.md` |
+| `skill-gatekeeper-v1.3.0-cursor-pack.zip` | **Cursor** project overlay (extract into project root) | `.cursor/skills/skill-gatekeeper/`, `.cursor/hooks.json`, rule snippet |
+| `skill-gatekeeper-v1.3.0-codex-pack.zip` | **OpenAI Codex** project overlay (extract into project root) | `.agents/skills/skill-gatekeeper/`, `.codex/hooks.json`, rule snippet |
+| `skill-gatekeeper-v1.3.0-gemini-pack.zip` | **Gemini CLI** project overlay (extract into project root) | `.gemini/skills/skill-gatekeeper/`, `.gemini/settings.skill-gatekeeper.json`, rule snippet |
+| `skill-gatekeeper-v1.3.0-web-prompt.txt` | **ChatGPT / Claude.ai / Gemini Web / Local LLMs** | Plain-text universal system prompt (copy-paste directly) |
 | `SHA256SUMS.txt` | Integrity verification | SHA-256 checksums for every release asset |
 
 You can also reproduce every package locally from source:
@@ -117,9 +135,9 @@ python3 tools/build_release.py --out-dir dist --verify
 
 ## Quick Start by AI Platform
 
-### Option A: Auto-Detecting Offline Installer (Recommended)
+### Option A: CLI Auto-Detecting Offline Installer
 
-After cloning or extracting `skill-gatekeeper-v1.2.0-full.zip`:
+If you prefer the command line (after cloning or extracting `skill-gatekeeper-v1.3.0-full.zip`):
 
 ```bash
 # 1. Detect which AI platforms are present in your workspace/machine
@@ -132,43 +150,48 @@ python3 tools/install.py --workspace /path/to/repo --dry-run
 python3 tools/install.py --workspace /path/to/repo --append-rules
 ```
 
+*(On Windows, replace `python3` with `py -3` or `python`, or simply double-click `Install-Skill-Gatekeeper.bat`.)*
+
 You can also target specific platforms (`--target cursor`, `--target cursor,claude-code`,
 `--target all-detected`) or install globally with `--scope user` (writes the
-exact absolute hook script path so global hooks work from any directory).
+exact verified Python executable + absolute hook script path so global hooks work
+from any directory on Windows, macOS, and Linux).
 
 ### Option B: Manual Setup by Platform
 
 #### Antigravity (Plugin — Enabled by Default)
-Extract `skill-gatekeeper-v1.2.0-antigravity-plugin.zip` into
+Extract `skill-gatekeeper-v1.3.0-antigravity-plugin.zip` into
 `.agents/plugins/skill-gatekeeper/` (project) or
-`~/.gemini/config/plugins/skill-gatekeeper/` (global).
+`~/.gemini/config/plugins/skill-gatekeeper/` (global). *(On Windows, prefer
+`skill-gatekeeper-v1.3.0-windows-oneclick.zip` so `hooks.json` is automatically
+patched to use your verified Windows Python executable.)*
 
 #### Claude Code (Plugin & Marketplace — Enabled by Default)
-Extract `skill-gatekeeper-v1.2.0-claude-plugin.zip` or use `.claude-plugin/`
+Extract `skill-gatekeeper-v1.3.0-claude-plugin.zip` or use `.claude-plugin/`
 manifests + `hooks/hooks.json` (`${CLAUDE_PLUGIN_ROOT}`, returns `{}` on allow).
 Append [`adapters/CLAUDE.md`](./adapters/CLAUDE.md) to `CLAUDE.md`.
 
 #### OpenAI Codex
-Extract `skill-gatekeeper-v1.2.0-codex-pack.zip` into your project root, or copy
+Extract `skill-gatekeeper-v1.3.0-codex-pack.zip` into your project root, or copy
 `skills/skill-gatekeeper/` into `.agents/skills/` and merge
 [`adapters/codex-hooks.json`](./adapters/codex-hooks.json) into `.codex/hooks.json`.
 
 #### Cursor / Grok Build
-Extract `skill-gatekeeper-v1.2.0-cursor-pack.zip` into your project root, or copy
+Extract `skill-gatekeeper-v1.3.0-cursor-pack.zip` into your project root, or copy
 `skills/skill-gatekeeper/` into `.cursor/skills/` and merge
 [`adapters/cursor-hooks.json`](./adapters/cursor-hooks.json) into `.cursor/hooks.json`.
 
 #### Gemini CLI
-Extract `skill-gatekeeper-v1.2.0-gemini-pack.zip` into your project root, or copy
+Extract `skill-gatekeeper-v1.3.0-gemini-pack.zip` into your project root, or copy
 `skills/skill-gatekeeper/` into `.gemini/skills/` and merge
 [`adapters/gemini-settings.json`](./adapters/gemini-settings.json) into `.gemini/settings.json`.
 
 #### GitHub Copilot / Windsurf / Other Coding Agents
-Extract `skill-gatekeeper-v1.2.0-skill-only.zip` into `.github/skills/` or
+Extract `skill-gatekeeper-v1.3.0-skill-only.zip` into `.github/skills/` or
 `.windsurf/skills/` (or `.agents/skills/`) and append [`adapters/AGENTS.md`](./adapters/AGENTS.md).
 
 #### Any Web, Chat, or API AI (No Hooks / No Shell)
-Download `skill-gatekeeper-v1.2.0-web-prompt.txt` (or paste
+Download `skill-gatekeeper-v1.3.0-web-prompt.txt` (or paste
 [`adapters/SYSTEM_PROMPT.md`](./adapters/SYSTEM_PROMPT.md)) into System Prompt
 or Project Instructions.
 
@@ -231,8 +254,8 @@ See [`skills/skill-gatekeeper/references/permission-matrix.md`](./skills/skill-g
 
 ## Requirements, Limitations & Safe Updates
 
-- **Runtime requirement**: Python **3.8+** (`python3` on `PATH`), standard library only.
-- **Cross-OS note**: Static scanning, inventory, archive packaging, and hook parsing support POSIX shells (`sh`/`bash`/`zsh`) as well as Windows PowerShell (`pwsh`/`powershell`) and `cmd /c` with backslash path normalization; `0700`/`0600` POSIX modes are best-effort on Windows.
+- **Runtime requirement**: Python **3.8+** (`py -3` / `python` on Windows, `python3` on macOS/Linux), standard library only.
+- **Native Windows, macOS & Linux support**: Continuously tested on `windows-latest`, `ubuntu-latest`, and `macos-latest` CI. Handles Windows UTF-8 console/stdio (`chcp 65001`, `PYTHONUTF8=1`), double-quoted Windows hook commands (spaces & non-ASCII usernames), Windows Store Python stub avoidance, PowerShell & `cmd /c` parsing, and backslash path normalization; `0700`/`0600` POSIX modes are best-effort on Windows.
 - **Threat model & honest limits**: `skill-gatekeeper` is a static tripwire and permission-gating layer, **not** an OS sandbox. See [`SECURITY.md`](./SECURITY.md).
 - **How to update or uninstall `skill-gatekeeper`**: Always update or remove `skill-gatekeeper` **manually outside the agent** (from your own terminal or file manager).
 
@@ -242,10 +265,15 @@ See [`skills/skill-gatekeeper/references/permission-matrix.md`](./skills/skill-g
 
 ```text
 skill-gatekeeper/
+├── Install-Skill-Gatekeeper.bat                    # Windows one-click double-click launcher (CRLF)
+├── Install-Skill-Gatekeeper.ps1                    # Windows PowerShell one-click launcher (CRLF)
+├── Install-Skill-Gatekeeper.command                # macOS Finder double-click launcher (+x, LF)
+├── Install-Skill-Gatekeeper.sh                     # Linux double-click terminal launcher (+x, LF)
+├── .gitattributes                                  # Enforces CRLF on .bat/.ps1 and LF on .sh/.command
 ├── plugin.json                                     # Antigravity native manifest (enabled)
 ├── hooks.json                                      # Antigravity hard-blocking hooks (wildcard matcher)
 ├── .claude-plugin/
-│   ├── plugin.json                                 # Claude Code plugin manifest (v1.2.0)
+│   ├── plugin.json                                 # Claude Code plugin manifest (v1.3.0)
 │   └── marketplace.json                            # Claude Code marketplace manifest
 ├── hooks/
 │   └── hooks.json                                  # Claude Code hard-blocking hooks
@@ -270,13 +298,13 @@ skill-gatekeeper/
 │   ├── codex-hooks.json                            # Codex hook config
 │   └── gemini-settings.json                        # Gemini CLI hook config (ms timeouts)
 ├── tools/
-│   ├── build_release.py                            # Deterministic multi-format release packager
-│   └── install.py                                  # Auto-detecting offline cross-platform installer
+│   ├── build_release.py                            # Deterministic multi-format release packager (15 assets)
+│   └── install.py                                  # One-click interactive + auto-detecting offline installer
 ├── tests/
 │   ├── test_gatekeeper.py                          # Core unit & integration test suite
-│   └── test_e2e_workflows.py                       # Multi-skill queue, local-warn & pack E2E harness
+│   └── test_e2e_workflows.py                       # E2E workflows, multilingual, local-warn & one-click tests
 ├── .github/workflows/
-│   ├── test.yml                                    # Cross-OS CI (Python 3.10/3.12/3.13 + 3.8 AST check)
+│   ├── test.yml                                    # Cross-OS CI (Ubuntu/macOS/Windows × Py 3.10/3.12/3.13)
 │   └── release.yml                                 # Automated multi-format Release builder & uploader
 ├── SECURITY.md                                     # Threat model & honest limitations
 ├── CHANGELOG.md                                    # Release history

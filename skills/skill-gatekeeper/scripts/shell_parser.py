@@ -655,14 +655,16 @@ def normalize_win_path_separators(seg: str) -> str:
         if ch == "\\" and i + 1 < n:
             nxt = seg[i + 1]
             # Preserve escaped spaces, quotes, and shell metacharacters; normalize Windows path backslashes
-            if nxt.isspace() or nxt in ('"', "'", ";", "|", "&", ">", "<", "$", "`", "\\"):
+            if nxt.isspace() or nxt in ('"', "'", ";", "|", "&", ">", "<", "$", "`", "\\", "(", ")", "[", "]", "{", "}", "*", "?", "#", "!"):
                 out.append(ch)
                 out.append(nxt)
                 i += 2
                 continue
             # Check if we're inside a Windows-style path token
             tail = seg[max(0, i - 40) : min(n, i + 40)]
-            if _WIN_PATH_TOKEN_RE.search(tail) or (i > 0 and seg[i - 1].isalnum() and nxt.isalnum()):
+            if _WIN_PATH_TOKEN_RE.search(tail) or (
+                i > 0 and (seg[i - 1].isalnum() or seg[i - 1] in "._-:/") and (nxt.isalnum() or nxt in "._-~")
+            ):
                 out.append("/")
                 i += 1
                 continue

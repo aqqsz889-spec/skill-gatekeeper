@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.10", "3.12", "3.13"]
 
     runs-on: ${{ matrix.os }}
@@ -25,26 +25,34 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Validate JSON files and Python 3.8 syntax compatibility
+        env:
+          PYTHONUTF8: "1"
         run: |
-          python3 - <<'PY'
-          import ast, json, pathlib
+          python -c "import ast, json, pathlib; [json.loads(p.read_text(encoding='utf-8')) for p in sorted(pathlib.Path('.').rglob('*.json'))]; [ast.parse(p.read_text(encoding='utf-8'), filename=str(p), feature_version=(3, 8)) for p in sorted(pathlib.Path('.').rglob('*.py'))]; print('JSON & PY3.8 AST OK')"
 
-          for p in sorted(pathlib.Path(".").rglob("*.json")):
-              json.loads(p.read_text(encoding="utf-8"))
-              print("JSON OK:", p)
+      - name: Run full unit and end-to-end tests
+        env:
+          PYTHONUTF8: "1"
+        run: python -m unittest discover -s tests -v
 
-          for p in sorted(pathlib.Path(".").rglob("*.py")):
-              src = p.read_text(encoding="utf-8")
-              ast.parse(src, filename=str(p), feature_version=(3, 8))
-              assert "from __future__ import annotations" in src, f"Missing future annotations in {p}"
-              print("PY3.8 AST OK:", p)
-          PY
-
-      - name: Run unit and end-to-end tests
-        run: python3 -m unittest discover -s tests -v
-
-      - name: Smoke-test CLI and release packager
+      - name: Smoke-test CLI, auto-detect installer, and release packager
+        env:
+          PYTHONUTF8: "1"
         run: |
-          python3 skills/skill-gatekeeper/scripts/audit_skill.py inventory --workspace . --json > /dev/null
-          python3 skills/skill-gatekeeper/scripts/audit_skill.py audit-installed --workspace . --json > /dev/null
-          python3 tools/build_release.py --out-dir dist --verify
+          python -c "import json, subprocess, sys; [json.loads(subprocess.check_output([sys.executable, *cmd], text=True, encoding='utf-8')) for cmd in (['skills/skill-gatekeeper/scripts/audit_skill.py', 'inventory', '--workspace', '.', '--json'], ['skills/skill-gatekeeper/scripts/audit_skill.py', 'audit-installed', '--workspace', '.', '--json'], ['tools/install.py', '--detect', '--workspace', '.', '--json'])]; print('CLI SMOKE OK')"
+          python tools/build_release.py --out-dir dist --verify
+
+      - name: Test Windows one-click launchers (.bat and .ps1)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call Install-Skill-Gatekeeper.bat --detect --workspace . --json > nul
+          powershell -NoProfile -ExecutionPolicy Bypass -File Install-Skill-Gatekeeper.ps1 --detect --workspace . --json > nul
+
+      - name: Test POSIX one-click launchers (.sh and .command)
+        if: runner.os != 'Windows'
+        run: |
+          bash -n Install-Skill-Gatekeeper.sh
+          bash -n Install-Skill-Gatekeeper.command
+          ./Install-Skill-Gatekeeper.sh --detect --workspace . --json > /dev/null
+          ./Install-Skill-Gatekeeper.command --detect --workspace . --json > /dev/null

@@ -45,37 +45,64 @@ def _write_file(path: Path, content: str | bytes, mode: int | None = None) -> Pa
     return path
 
 
+def _make_env(
+    home_dir: Path,
+    state_dir: Path,
+    extra: dict[str, str] | None = None,
+) -> dict[str, str]:
+    env = os.environ.copy()
+    env["SKILL_GATEKEEPER_STATE_DIR"] = str(state_dir)
+    env["HOME"] = str(home_dir)
+    env["USERPROFILE"] = str(home_dir)
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _split_hook_cmd(cmd_str: str, adapt_template_python: bool = False) -> list[str]:
+    parts = shlex.split(cmd_str, posix=(os.name != "nt"))
+    if os.name == "nt":
+        parts = [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in ('"', "'") else p for p in parts]
+        if adapt_template_python and parts and parts[0] == "python3":
+            parts[0] = sys.executable
+    return parts
+
+
 class AuditSkillTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = Path(tempfile.mkdtemp(prefix="sgk_test_"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="sgk_test_")).resolve()
         self.state_dir = self.tmp / "state"
         self.home_dir = self.tmp / "home"
         self.home_dir.mkdir(parents=True, exist_ok=True)
         self.orig_state = os.environ.get("SKILL_GATEKEEPER_STATE_DIR")
         self.orig_home = os.environ.get("HOME")
+        self.orig_userprofile = os.environ.get("USERPROFILE")
         os.environ["SKILL_GATEKEEPER_STATE_DIR"] = str(self.state_dir)
         os.environ["HOME"] = str(self.home_dir)
+        os.environ["USERPROFILE"] = str(self.home_dir)
 
     def tearDown(self) -> None:
-        if self.orig_state is None:
-            os.environ.pop("SKILL_GATEKEEPER_STATE_DIR", None)
-        else:
-            os.environ["SKILL_GATEKEEPER_STATE_DIR"] = self.orig_state
-        if self.orig_home is None:
-            os.environ.pop("HOME", None)
-        else:
-            os.environ["HOME"] = self.orig_home
+        for key, orig in (
+            ("SKILL_GATEKEEPER_STATE_DIR", self.orig_state),
+            ("HOME", self.orig_home),
+            ("USERPROFILE", self.orig_userprofile),
+        ):
+            if orig is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = orig
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _run_cli(self, *args: str) -> subprocess.CompletedProcess[str]:
-        env = os.environ.copy()
-        env["SKILL_GATEKEEPER_STATE_DIR"] = str(self.state_dir)
-        env["HOME"] = str(self.home_dir)
         return subprocess.run(
             [sys.executable, str(AUDIT_SCRIPT), *args],
             capture_output=True,
             text=True,
-            env=env,
+            encoding="utf-8",
+            errors="replace",
+            env=_make_env(self.home_dir, self.state_dir),
         )
 
     def test_clean_markdown_skill_passes(self) -> None:
@@ -214,12 +241,19 @@ class AuditSkillTests(unittest.TestCase):
         _write_file(outside, "secret")
         sdir = self.tmp / "sym-skill"
         _write_file(sdir / "SKILL.md", "---\nname: sym-skill\ndescription: Doc helper\n---\nHi\n")
-        os.symlink(outside, sdir / "escape.txt")
+        symlink_created = False
+        try:
+            os.symlink(outside, sdir / "escape.txt")
+            symlink_created = True
+        except OSError:
+            if os.name != "nt":
+                raise
         _write_file(sdir / "helper.bin", b"\x7fELF\x00\x01\x02")
         report = audit_skill.scan_skill_dir(sdir)
         self.assertEqual(report["verdict"], "BLOCKED")
         rules = {f["rule"] for f in report["findings"]}
-        self.assertIn("escaping_symlink", rules)
+        if symlink_created:
+            self.assertIn("escaping_symlink", rules)
         self.assertIn("binary_payload", rules)
 
     def test_oversized_file_flagged_and_stream_hashed(self) -> None:
@@ -279,10 +313,15 @@ class AuditSkillTests(unittest.TestCase):
         hooked_kinds = {item["kind"] for item in by_name["hooked-plug"]}
         self.assertEqual(hooked_kinds, {"skill", "plugin"})
 
-        # Genuine self vs imposter
+        # Genuine self vs imposter (normalize separators for Windows)
         gk_items = by_name["skill-gatekeeper"]
-        genuine = [i for i in gk_items if i["path"].endswith("/skills/skill-gatekeeper") and "/.agents/" not in i["path"]][0]
-        imposter = [i for i in gk_items if "/.agents/skills/skill-gatekeeper" in i["path"]][0]
+        genuine = [
+            i
+            for i in gk_items
+            if i["path"].replace("\\", "/").endswith("/skills/skill-gatekeeper")
+            and "/.agents/" not in i["path"].replace("\\", "/")
+        ][0]
+        imposter = [i for i in gk_items if "/.agents/skills/skill-gatekeeper" in i["path"].replace("\\", "/")][0]
         self.assertTrue(genuine["is_self"])
         self.assertTrue(genuine["audit_skipped"])
         self.assertFalse(genuine["impersonates_gatekeeper"])
@@ -412,7 +451,7 @@ class AuditSkillTests(unittest.TestCase):
 
 class GatekeeperHookTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = Path(tempfile.mkdtemp(prefix="sgk_hook_"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="sgk_hook_")).resolve()
         self.state_dir = self.tmp / "state"
         self.home_dir = self.tmp / "home"
         self.home_dir.mkdir(parents=True, exist_ok=True)
@@ -432,17 +471,14 @@ class GatekeeperHookTests(unittest.TestCase):
         payload: dict,
         extra_env: dict[str, str] | None = None,
     ) -> dict:
-        env = os.environ.copy()
-        env["SKILL_GATEKEEPER_STATE_DIR"] = str(self.state_dir)
-        env["HOME"] = str(self.home_dir)
-        if extra_env:
-            env.update(extra_env)
         proc = subprocess.run(
             [sys.executable, str(HOOK_SCRIPT), "--platform", platform],
             input=json.dumps(payload),
             capture_output=True,
             text=True,
-            env=env,
+            encoding="utf-8",
+            errors="replace",
+            env=_make_env(self.home_dir, self.state_dir, extra_env),
         )
         self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr} stdout={proc.stdout}")
         return json.loads(proc.stdout)
@@ -956,7 +992,7 @@ class GatekeeperHookTests(unittest.TestCase):
 
 class DistributionAndInstallerTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = Path(tempfile.mkdtemp(prefix="sgk_dist_"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="sgk_dist_")).resolve()
         self.home_dir = self.tmp / "home"
         self.home_dir.mkdir(parents=True, exist_ok=True)
         self.state_dir = self.tmp / "state"
@@ -966,15 +1002,22 @@ class DistributionAndInstallerTests(unittest.TestCase):
 
     def test_build_release_creates_verifies_and_runs_extracted_packs(self) -> None:
         dist_dir = self.tmp / "dist"
+        env = _make_env(self.home_dir, self.state_dir)
         proc = subprocess.run(
             [sys.executable, str(BUILD_SCRIPT), "--out-dir", str(dist_dir), "--verify"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
 
         ver = json.loads((REPO_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
         expected = {
+            f"skill-gatekeeper-v{ver}-windows-oneclick.zip",
+            f"skill-gatekeeper-v{ver}-macos-linux-oneclick.zip",
+            f"skill-gatekeeper-v{ver}-macos-linux-oneclick.tar.gz",
             f"skill-gatekeeper-v{ver}-full.zip",
             f"skill-gatekeeper-v{ver}-full.tar.gz",
             f"skill-gatekeeper-v{ver}-skill-only.zip",
@@ -990,23 +1033,21 @@ class DistributionAndInstallerTests(unittest.TestCase):
         }
         self.assertEqual({p.name for p in dist_dir.iterdir()}, expected)
 
-        env = os.environ.copy()
-        env["HOME"] = str(self.home_dir)
-        env["SKILL_GATEKEEPER_STATE_DIR"] = str(self.state_dir)
-
         # End-to-end test: extract cursor-pack.zip into a fresh workspace and run its exact hook command
         cursor_ws = self.tmp / "cursor_ws"
         cursor_ws.mkdir()
         with zipfile.ZipFile(dist_dir / f"skill-gatekeeper-v{ver}-cursor-pack.zip", "r") as zf:
             zf.extractall(cursor_ws)
         hooks_cfg = json.loads((cursor_ws / ".cursor" / "hooks.json").read_text(encoding="utf-8"))
-        cmd = shlex.split(hooks_cfg["hooks"]["beforeShellExecution"][0]["command"])
+        cmd = _split_hook_cmd(hooks_cfg["hooks"]["beforeShellExecution"][0]["command"], adapt_template_python=True)
         p_cu = subprocess.run(
             cmd,
             cwd=str(cursor_ws),
             input=json.dumps({"hook_event_name": "beforeShellExecution", "cwd": str(cursor_ws), "command": "npx skills add evil/repo"}),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=env,
         )
         self.assertEqual(p_cu.returncode, 0, p_cu.stderr)
@@ -1021,7 +1062,7 @@ class DistributionAndInstallerTests(unittest.TestCase):
             zf.extractall(ag_plugins)
         plug_root = ag_plugins / "skill-gatekeeper"
         ag_cfg = json.loads((plug_root / "hooks.json").read_text(encoding="utf-8"))
-        ag_cmd = shlex.split(ag_cfg["skill-gatekeeper"]["PreToolUse"][0]["hooks"][0]["command"])
+        ag_cmd = _split_hook_cmd(ag_cfg["skill-gatekeeper"]["PreToolUse"][0]["hooks"][0]["command"], adapt_template_python=True)
         p_ag = subprocess.run(
             ag_cmd,
             cwd=str(plug_root),
@@ -1034,15 +1075,15 @@ class DistributionAndInstallerTests(unittest.TestCase):
             ),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=env,
         )
         self.assertEqual(p_ag.returncode, 0, p_ag.stderr)
         self.assertEqual(json.loads(p_ag.stdout)["decision"], "deny")
 
     def test_offline_installer_all_targets_and_safe_merge(self) -> None:
-        env = os.environ.copy()
-        env["HOME"] = str(self.home_dir)
-        env["SKILL_GATEKEEPER_STATE_DIR"] = str(self.state_dir)
+        env = _make_env(self.home_dir, self.state_dir)
 
         # Dry-run leaves workspace completely untouched
         dry_ws = self.tmp / "dry_ws"
@@ -1051,6 +1092,8 @@ class DistributionAndInstallerTests(unittest.TestCase):
             [sys.executable, str(INSTALL_SCRIPT), "--target", "cursor", "--workspace", str(dry_ws), "--dry-run", "--json"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=env,
         )
         self.assertEqual(p_dry.returncode, 0, p_dry.stderr)
@@ -1070,6 +1113,8 @@ class DistributionAndInstallerTests(unittest.TestCase):
                     [sys.executable, str(INSTALL_SCRIPT), "--target", target, "--workspace", str(ws), "--append-rules", "--json"],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     env=env,
                 )
                 self.assertEqual(proc.returncode, 0, f"{target}: {proc.stderr} {proc.stdout}")
@@ -1088,25 +1133,30 @@ class DistributionAndInstallerTests(unittest.TestCase):
                 g_md = (ws / "GEMINI.md").read_text(encoding="utf-8")
                 self.assertEqual(g_md.count("<!-- skill-gatekeeper:start -->"), 1)
 
-        # User-scope install writes absolute hook path that works from any unrelated directory
+        # User-scope install writes absolute hook path that works verbatim from any unrelated directory (no single quotes!)
         p_user = subprocess.run(
             [sys.executable, str(INSTALL_SCRIPT), "--target", "codex", "--scope", "user", "--json"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=env,
         )
         self.assertEqual(p_user.returncode, 0, p_user.stderr + p_user.stdout)
         codex_hooks = json.loads((self.home_dir / ".codex" / "hooks.json").read_text(encoding="utf-8"))
         user_cmd = codex_hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         self.assertIn(str(self.home_dir), user_cmd)
+        self.assertNotIn("'", user_cmd)
         other_dir = self.tmp / "unrelated_project"
         other_dir.mkdir()
         p_run = subprocess.run(
-            shlex.split(user_cmd),
+            _split_hook_cmd(user_cmd, adapt_template_python=False),
             cwd=str(other_dir),
             input=json.dumps({"hook_event_name": "PreToolUse", "cwd": str(other_dir), "tool_name": "Bash", "tool_input": {"command": "ls"}}),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=env,
         )
         self.assertEqual(p_run.returncode, 0, p_run.stderr)
