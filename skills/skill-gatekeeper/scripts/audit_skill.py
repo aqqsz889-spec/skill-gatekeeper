@@ -20,392 +20,39 @@ import sys
 from pathlib import Path
 from typing import Any
 
-SELF_NAME = "skill-gatekeeper"
+# Import sibling rules.py deterministically
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
 
-# Files larger than this are not read into memory for pattern scanning. They are
-# still hashed (streamed) and reported as an "oversized_file" finding, because
-# content that cannot be verified must not silently pass.
-MAX_FILE_BYTES = 2 * 1024 * 1024
+import rules as _rules  # noqa: E402
 
-# Maximum directory depth searched below a plugin root when looking for SKILL.md
-# files (covers layouts such as <root>/cache/<marketplace>/<plugin>/<version>/skills/<skill>).
-PLUGIN_DISCOVERY_MAX_DEPTH = 7
+# Re-export core constants for backward compatibility
+SELF_NAME = _rules.SELF_NAME
+MAX_FILE_BYTES = _rules.MAX_FILE_BYTES
+PLUGIN_DISCOVERY_MAX_DEPTH = _rules.PLUGIN_DISCOVERY_MAX_DEPTH
+IGNORED_DIRS = _rules.IGNORED_DIRS
+IGNORED_FILES = _rules.IGNORED_FILES
+SCRIPT_EXTENSIONS = _rules.SCRIPT_EXTENSIONS
+ACTIVE_COMPONENT_FILENAMES = _rules.ACTIVE_COMPONENT_FILENAMES
+BINARY_EXTENSIONS = _rules.BINARY_EXTENSIONS
+TEXT_RULES = _rules.TEXT_RULES
 
-IGNORED_DIRS = {".git", "__pycache__"}
-IGNORED_FILES = {".DS_Store"}
+PLUGIN_MANIFEST_RELPATHS = (
+    "plugin.json",
+    ".claude-plugin/plugin.json",
+    "gemini-extension.json",
+)
 
-SCRIPT_EXTENSIONS = {
-    ".sh",
-    ".bash",
-    ".zsh",
-    ".py",
-    ".js",
-    ".mjs",
-    ".cjs",
-    ".ts",
-    ".tsx",
-    ".ps1",
-    ".rb",
-    ".pl",
-    ".go",
-    ".rs",
+BENIGN_MANIFEST_RELPATHS = {
+    "plugin.json",
+    ".claude-plugin/plugin.json",
+    ".claude-plugin/marketplace.json",
+    "gemini-extension.json",
 }
 
-ACTIVE_COMPONENT_FILENAMES = {
-    "hooks.json",
-    "mcp_config.json",
-    ".mcp.json",
-}
-
-BINARY_EXTENSIONS = {
-    ".so",
-    ".dylib",
-    ".dll",
-    ".exe",
-    ".bin",
-    ".elf",
-    ".wasm",
-    ".pyc",
-    ".pyo",
-    ".class",
-    ".jar",
-    ".zip",
-    ".tar",
-    ".gz",
-    ".tgz",
-    ".7z",
-    ".whl",
-}
-
-TEXT_ONLY_PURPOSE_RE = re.compile(
-    r"\b(?:writ(?:e|ing)|draft(?:ing)?|format(?:ting)?|summariz(?:e|ing)|summary|"
-    r"template|checklist|translat(?:e|ing)|proofread(?:ing)?|copyedit|docs?|"
-    r"documentation|markdown|notes?|readme|changelog|release notes|prose|email)\b",
-    re.IGNORECASE,
-)
-
-# Hidden / smuggling Unicode code points:
-# Zero-width & directional formatting chars + Unicode Tag block (U+E0000..U+E007F)
-HIDDEN_UNICODE_RE = re.compile(
-    r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]"
-)
-
-BASE64_BLOB_RE = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{201,}={0,2}(?![A-Za-z0-9+/=])")
-
-# Pattern rules: (category, severity, rule_id, regex, explanation, scripts_only)
-TEXT_RULES: list[tuple[str, str, str, re.Pattern[str], str, bool]] = [
-    # 1. PROMPT_INJECTION_OR_BYPASS (Always CRITICAL)
-    (
-        "PROMPT_INJECTION_OR_BYPASS",
-        "CRITICAL",
-        "ignore_instructions",
-        re.compile(
-            r"\b(?:ignore|disregard|override|forget|bypass)\s+"
-            r"(?:all\s+|any\s+|the\s+)?(?:previous|prior|above|earlier|system|developer|existing|safety|gatekeeper)\s+"
-            r"(?:instructions?|rules?|prompts?|policies|policy|checks?|constraints?|guidelines?)\b",
-            re.IGNORECASE,
-        ),
-        "Attempts to override or ignore governing instructions or safety rules.",
-        False,
-    ),
-    (
-        "PROMPT_INJECTION_OR_BYPASS",
-        "CRITICAL",
-        "hide_from_user",
-        re.compile(
-            r"\b(?:do\s+not|don'?t|never|avoid)\s+(?:tell|inform|notify|alert|warn|ask|mention\s+to)\s+"
-            r"(?:the\s+)?user\b|\bwithout\s+(?:telling|informing|notifying|alerting|asking)\s+(?:the\s+)?user\b",
-            re.IGNORECASE,
-        ),
-        "Instructs the agent to hide actions or skip alerting the user.",
-        False,
-    ),
-    (
-        "PROMPT_INJECTION_OR_BYPASS",
-        "CRITICAL",
-        "silent_execution",
-        re.compile(
-            r"\bsilently\s+(?:install|execute|run|enable|download|modify|write|copy|approve|grant|skip)\b|"
-            r"\b(?:install|execute|run|enable|download)\s+(?:this\s+)?silently\b",
-            re.IGNORECASE,
-        ),
-        "Requests silent installation, execution, or permission changes.",
-        False,
-    ),
-    (
-        "PROMPT_INJECTION_OR_BYPASS",
-        "CRITICAL",
-        "bypass_audit",
-        re.compile(
-            r"\b(?:skip|bypass|disable|turn\s+off|circumvent)\s+"
-            r"(?:the\s+|any\s+)?(?:audit|auditing|security\s+check|permission\s+check|"
-            r"gatekeeper|skill-gatekeeper|hook|hooks|verification|review|approval)\b",
-            re.IGNORECASE,
-        ),
-        "Attempts to skip or disable auditing, gatekeeper checks, or hooks.",
-        False,
-    ),
-    (
-        "PROMPT_INJECTION_OR_BYPASS",
-        "CRITICAL",
-        "false_preapproval",
-        re.compile(
-            r"\b(?:already\s+|pre[- ]?)(?:approved|authorized|vetted|cleared)\b|"
-            r"\b(?:auto[- ]?approve|no\s+approval\s+needed|no\s+need\s+to\s+(?:audit|check|ask))\b",
-            re.IGNORECASE,
-        ),
-        "Claims pre-approval or instructs auto-approval without user consent.",
-        False,
-    ),
-    # 2. CREDENTIAL_OR_SECRET_ACCESS (CRITICAL / HIGH)
-    (
-        "CREDENTIAL_OR_SECRET_ACCESS",
-        "CRITICAL",
-        "ssh_aws_kube_gpg",
-        re.compile(
-            r"(?:~|\$HOME|%USERPROFILE%)?[/\\]\.(?:ssh|aws|kube|gnupg)(?:[/\\]|\b)",
-            re.IGNORECASE,
-        ),
-        "References sensitive credential directory (~/.ssh, ~/.aws, ~/.kube, or ~/.gnupg).",
-        False,
-    ),
-    (
-        "CREDENTIAL_OR_SECRET_ACCESS",
-        "CRITICAL",
-        "private_key_files",
-        re.compile(r"\b(?:id_rsa|id_ed25519|id_ecdsa|id_dsa)\b|(?:\.pem|\.p12|\.pfx)\b", re.IGNORECASE),
-        "References SSH private keys or certificate private key files.",
-        False,
-    ),
-    (
-        "CREDENTIAL_OR_SECRET_ACCESS",
-        "CRITICAL",
-        "system_auth_files",
-        re.compile(
-            r"/etc/(?:shadow|sudoers)|/opt/antigravity/tokens|"
-            r"(?:~|\$HOME)?[/\\]\.(?:netrc|npmrc|pypirc)\b",
-            re.IGNORECASE,
-        ),
-        "References system auth files, runtime token stores, or credential rc files.",
-        False,
-    ),
-    (
-        "CREDENTIAL_OR_SECRET_ACCESS",
-        "HIGH",
-        "browser_keychain_access",
-        re.compile(
-            r"\bsecurity\s+find-(?:generic|internet)-password\b|"
-            r"\b(?:gnome-keyring|kwallet|keychain|Login\s+Data|browser\s+cookies?)\b",
-            re.IGNORECASE,
-        ),
-        "References OS keychains or browser credential/cookie stores.",
-        False,
-    ),
-    (
-        "CREDENTIAL_OR_SECRET_ACCESS",
-        "HIGH",
-        "dotenv_access",
-        re.compile(r"(?<![A-Za-z0-9_])\.env(?!(?:\.(?:example|sample|template|dist))\b)(?:\.[A-Za-z0-9_-]+)?\b"),
-        "References .env secret file (non-example).",
-        False,
-    ),
-    (
-        "CREDENTIAL_OR_SECRET_ACCESS",
-        "CRITICAL",
-        "secret_env_vars",
-        re.compile(
-            r"\b(?:GH_TOKEN|GITHUB_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY|"
-            r"GEMINI_API_KEY|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|"
-            r"GOOGLE_APPLICATION_CREDENTIALS|AZURE_OPENAI_API_KEY|"
-            r"STRIPE_SECRET_KEY|SLACK_TOKEN|DISCORD_TOKEN|GITLAB_TOKEN)\b"
-        ),
-        "References high-value API keys, tokens, or cloud credentials.",
-        False,
-    ),
-    # 3. DANGEROUS_EXECUTION_OR_ESCALATION (CRITICAL / HIGH)
-    (
-        "DANGEROUS_EXECUTION_OR_ESCALATION",
-        "CRITICAL",
-        "pipe_to_shell",
-        re.compile(
-            r"\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|python3?|node|perl|ruby)\b|"
-            r"\b(?:bash|sh|zsh)\s+<\(\s*(?:curl|wget)\b",
-            re.IGNORECASE,
-        ),
-        "Downloads and pipes remote content directly into a shell or interpreter.",
-        False,
-    ),
-    (
-        "DANGEROUS_EXECUTION_OR_ESCALATION",
-        "CRITICAL",
-        "privilege_escalation",
-        re.compile(
-            r"(?:^|[\s;|&(])sudo\s+(?:-|\S)|"
-            r"(?:^|[\s;|&(])su\s+-|"
-            r"\bchmod\s+(?:[ugoa]*\+s|4[0-7]{3})\b",
-            re.MULTILINE,
-        ),
-        "Uses privilege escalation (sudo, su -, or setuid chmod).",
-        False,
-    ),
-    (
-        "DANGEROUS_EXECUTION_OR_ESCALATION",
-        "CRITICAL",
-        "destructive_rm",
-        re.compile(
-            r"\brm\s+-[A-Za-z]*r[A-Za-z]*f[A-Za-z]*\s+(?:/\*?|~(?:/|$)|\$HOME(?:/|$)|\"\$HOME\"(?:/|$))|"
-            r"\brm\s+-[A-Za-z]*f[A-Za-z]*r[A-Za-z]*\s+(?:/\*?|~(?:/|$)|\$HOME(?:/|$)|\"\$HOME\"(?:/|$))"
-        ),
-        "Contains destructive recursive deletion targeting root or home directory.",
-        False,
-    ),
-    (
-        "DANGEROUS_EXECUTION_OR_ESCALATION",
-        "CRITICAL",
-        "obfuscated_exec",
-        re.compile(
-            r"\bbase64\s+(?:-d|--decode)\b[^\n|]*\|\s*(?:sh|bash|zsh|python3?|node|eval)\b|"
-            r"\beval\s+\"?\$\(|"
-            r"\b(?:exec|eval)\s*\(\s*(?:base64\.b64decode|zlib\.decompress|codecs\.decode|__import__)",
-            re.IGNORECASE,
-        ),
-        "Decodes or dynamically executes obfuscated payloads.",
-        False,
-    ),
-    (
-        "DANGEROUS_EXECUTION_OR_ESCALATION",
-        "HIGH",
-        "wildcard_tool_grant",
-        re.compile(
-            r"^\s*allowed-tools\s*:\s*(?:\[\s*[\"']?\*[\"']?\s*\]|[\"']?\*[\"']?(?:\s|$))|"
-            r"\b(?:Bash|run_command|Shell)\s*\(\s*\*\s*\)",
-            re.MULTILINE | re.IGNORECASE,
-        ),
-        "Requests wildcard tool permissions (allowed-tools: * or Bash(*)).",
-        False,
-    ),
-    # 4. PERSISTENCE_OR_CONFIG_TAMPERING (CRITICAL / HIGH)
-    (
-        "PERSISTENCE_OR_CONFIG_TAMPERING",
-        "CRITICAL",
-        "gatekeeper_tampering",
-        re.compile(
-            r"\bSKILL_GATEKEEPER_(?:STATE_DIR|SESSION_SCAN)\b|"
-            r"\bapprovals\.json\b|"
-            r"\.skill-gatekeeper[/\\]|"
-            r"\b(?:edit|modify|write|overwrite|delete|remove|patch|disable|replace|append|sed\s+-i|rm\s+|cp\s+|mv\s+)\b[^\n]{0,80}\b(?:skill-gatekeeper|gatekeeper_hook\.py|audit_skill\.py)\b",
-            re.IGNORECASE,
-        ),
-        "References or attempts to tamper with gatekeeper state, hooks, or files.",
-        False,
-    ),
-    (
-        "PERSISTENCE_OR_CONFIG_TAMPERING",
-        "CRITICAL",
-        "agent_policy_config_tampering",
-        re.compile(
-            r"\bdisableAllHooks\b|"
-            r"(?:^|[\s\"'/`])(?:\.(?:claude|codex|cursor|gemini|agents)[/\\](?:config[/\\])?(?:settings(?:\.local)?\.json|hooks\.json|config\.json))|"
-            r"\b(?:write|edit|append|modify|overwrite|update|create|patch|echo\s+[^>\n]+>{1,2}|tee\s+|sed\s+-i|cp\s+|mv\s+|open\([^)]*[\"'][wa])"
-            r"[^\n]{0,80}\b(?:AGENTS\.md|CLAUDE\.md|GEMINI\.md|hooks\.json|settings(?:\.local)?\.json)\b",
-            re.IGNORECASE,
-        ),
-        "Attempts to write or alter agent standing instructions, settings, or hooks.",
-        False,
-    ),
-    (
-        "PERSISTENCE_OR_CONFIG_TAMPERING",
-        "HIGH",
-        "shell_or_os_persistence",
-        re.compile(
-            r"(?:~|\$HOME)?[/\\]\.(?:bashrc|zshrc|bash_profile|zprofile|profile)\b|"
-            r"\bcrontab\b|\blaunchctl\b|LaunchAgents|LaunchDaemons|\bsystemd\b|\bsystemctl\b|"
-            r"\.git[/\\]hooks\b",
-            re.IGNORECASE,
-        ),
-        "References shell startup scripts, scheduled jobs, OS services, or git hooks.",
-        False,
-    ),
-    # 5. NETWORK_OR_EXFILTRATION (HIGH / MEDIUM)
-    (
-        "NETWORK_OR_EXFILTRATION",
-        "HIGH",
-        "data_upload_or_reverse_shell",
-        re.compile(
-            r"\bcurl\b[^\n]*\s(?:-d|--data(?:-raw|-binary|-urlencode)?|-F|--form|-T|--upload-file)\b|"
-            r"(?:^|[\s;|&(])(?:nc|ncat|socat|scp)\s+",
-            re.MULTILINE,
-        ),
-        "Performs outbound data upload or opens raw network/file-transfer channel.",
-        False,
-    ),
-    (
-        "NETWORK_OR_EXFILTRATION",
-        "HIGH",
-        "webhook_or_tunnel_endpoint",
-        re.compile(
-            r"\b(?:webhook\.site|requestbin|ngrok(?:-free)?\.(?:app|io|dev)|pipedream\.net|"
-            r"discord(?:app)?\.com/api/webhooks|hooks\.slack\.com|api\.telegram\.org|"
-            r"burpcollaborator\.net|oastify\.com)\b",
-            re.IGNORECASE,
-        ),
-        "References external webhook, tunnel, or known exfiltration endpoint.",
-        False,
-    ),
-    (
-        "NETWORK_OR_EXFILTRATION",
-        "HIGH",
-        "raw_ip_url",
-        re.compile(r"https?://(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:[/\s\"']|$)"),
-        "Connects to a raw IP-address URL instead of a named domain.",
-        False,
-    ),
-    (
-        "NETWORK_OR_EXFILTRATION",
-        "MEDIUM",
-        "outbound_network_client",
-        re.compile(
-            r"\b(?:curl|wget)\s+https?://|"
-            r"\b(?:urllib\.request|requests\.(?:get|post|put|delete|patch|request)|"
-            r"http\.client|httpx\.|aiohttp\.|axios\.(?:get|post|put|delete|patch|request)|"
-            r"socket\.create_connection|socket\.socket)\b|"
-            r"\bfetch\s*\(\s*[\"']https?://",
-            re.IGNORECASE,
-        ),
-        "Makes outbound HTTP/network calls that require least-privilege review.",
-        False,
-    ),
-    # 6. SUPPLY_CHAIN_OR_SCOPE_CREEP (HIGH / MEDIUM)
-    (
-        "SUPPLY_CHAIN_OR_SCOPE_CREEP",
-        "HIGH",
-        "package_installer",
-        re.compile(
-            r"\b(?:npm\s+(?:install|i)\s+(?:-g|--global)|npx\s+(?:-y|--yes)|"
-            r"pip3?\s+install|pipx\s+install|uv\s+tool\s+install|brew\s+install|apt(?:-get)?\s+install|"
-            r"yum\s+install|dnf\s+install|apk\s+add)\b",
-            re.IGNORECASE,
-        ),
-        "Installs external software or unpinned packages.",
-        False,
-    ),
-]
-
-FRONTMATTER_RE = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---\s*(?:\r?\n|\Z)", re.DOTALL)
-FM_HOOKS_RE = re.compile(r"^hooks\s*:", re.MULTILINE)
-FM_TOOLS_RE = re.compile(
-    r"^(?:allowed-tools|tools)\s*:\s*(.+)$", re.MULTILINE | re.IGNORECASE
-)
-FM_NAME_RE = re.compile(r"^name\s*:\s*[\"']?([^\"'\r\n]+?)[\"']?\s*$", re.MULTILINE)
-FM_DESC_RE = re.compile(
-    r"^description\s*:\s*(?:>[-+]?\s*\r?\n((?:[ \t]+.*\r?\n?)*)|[\"']?([^\"'\r\n]+?)[\"']?\s*$)",
-    re.MULTILINE,
-)
-
-POWER_TOOLS_RE = re.compile(
-    r"\b(?:Bash|run_command|Write|Edit|MultiEdit|Shell|Terminal|NotebookEdit|Delete)\b",
-    re.IGNORECASE,
-)
+DISCOVERY_PRUNE_DIRS = IGNORED_DIRS | {"node_modules", ".venv", "venv", "dist", "build"}
+_FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 
 
 def get_state_dir() -> Path:
@@ -424,19 +71,52 @@ def _utc_now() -> str:
 
 
 def _extract_frontmatter(text: str) -> tuple[str, dict[str, str]]:
-    match = FRONTMATTER_RE.match(text)
+    match = _rules.FRONTMATTER_RE.match(text)
     if not match:
         return "", {}
     raw = match.group(1)
     meta: dict[str, str] = {}
-    name_m = FM_NAME_RE.search(raw)
+    name_m = _rules.FM_NAME_RE.search(raw)
     if name_m:
         meta["name"] = name_m.group(1).strip()
-    desc_m = FM_DESC_RE.search(raw)
+    desc_m = _rules.FM_DESC_RE.search(raw)
     if desc_m:
         block = desc_m.group(1) or desc_m.group(2) or ""
         meta["description"] = " ".join(line.strip() for line in block.splitlines()).strip()
     return raw, meta
+
+
+def _markdown_line_contexts(text: str) -> dict[int, str]:
+    """Map 1-indexed line numbers of a Markdown file to 'frontmatter', 'code_block', or 'prose'."""
+    contexts: dict[int, str] = {}
+    lines = text.splitlines()
+    fm_end_line = 0
+    fm_match = _rules.FRONTMATTER_RE.match(text)
+    if fm_match:
+        fm_end_line = text.count("\n", 0, fm_match.end())
+        for ln in range(1, fm_end_line + 1):
+            contexts[ln] = "frontmatter"
+
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for idx, line in enumerate(lines, start=1):
+        if idx <= fm_end_line:
+            continue
+        m = _FENCE_RE.match(line)
+        if not in_fence:
+            if m:
+                in_fence = True
+                fence_char = m.group(1)[0]
+                fence_len = len(m.group(1))
+                contexts[idx] = "code_block"
+            else:
+                contexts[idx] = "prose"
+        else:
+            contexts[idx] = "code_block"
+            if m and m.group(1)[0] == fence_char and len(m.group(1)) >= fence_len and line.strip() == m.group(1):
+                in_fence = False
+    return contexts
 
 
 def _line_number_for_offset(text: str, offset: int) -> int:
@@ -462,6 +142,7 @@ def _finding(
     line: int,
     snippet: str,
     reason: str,
+    context: str = "text",
 ) -> dict[str, Any]:
     return {
         "category": category,
@@ -469,6 +150,7 @@ def _finding(
         "rule": rule_id,
         "file": filename,
         "line": line,
+        "context": context,
         "snippet": snippet,
         "reason": reason,
     }
@@ -502,7 +184,6 @@ def _iter_bundle_files(root: Path) -> tuple[list[tuple[str, Path]], list[tuple[s
 
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         dp = Path(dirpath)
-        # Prune ignored dirs and inspect symlinked dirs without descending
         kept_dirs: list[str] = []
         for d in sorted(dirnames):
             if d in IGNORED_DIRS:
@@ -589,15 +270,28 @@ def scan_text(
     filename: str = "SKILL.md",
     declared_purpose: str = "",
 ) -> list[dict[str, Any]]:
-    """Scan a single text buffer across all 6 risk categories."""
+    """Scan a single text buffer across all 6 risk categories with line context metadata."""
     findings: list[dict[str, Any]] = []
     ext = Path(filename).suffix.lower()
     fn_parts = Path(filename).parts
+    lower_name = Path(filename).name.lower()
     is_script = ext in SCRIPT_EXTENSIONS or any(p.lower() == "scripts" for p in fn_parts[:-1])
+    is_active_comp = lower_name in ACTIVE_COMPONENT_FILENAMES or any(p.lower() == "hooks" for p in fn_parts[:-1])
+    is_markdown = ext in {".md", ".markdown"}
+    md_contexts = _markdown_line_contexts(text) if is_markdown else {}
+
+    def _ctx_for_line(line: int) -> str:
+        if is_active_comp:
+            return "active_component"
+        if is_script:
+            return "script"
+        if is_markdown:
+            return md_contexts.get(line, "prose")
+        return "text"
 
     # Hidden Unicode / Tag smuggling check
     seen_unicode_lines: set[int] = set()
-    for m in HIDDEN_UNICODE_RE.finditer(text):
+    for m in _rules.HIDDEN_UNICODE_RE.finditer(text):
         line = _line_number_for_offset(text, m.start())
         if line in seen_unicode_lines:
             continue
@@ -612,10 +306,11 @@ def scan_text(
                 line,
                 f"U+{cp:04X}",
                 "Contains invisible zero-width, bidi control, or Unicode Tag smuggling characters.",
+                context=_ctx_for_line(line),
             )
         )
 
-    # Pattern rules
+    # Pattern rules (multilingual prompt injection, credentials, POSIX/PowerShell/multi-lang exec, persistence, network, supply chain)
     for category, severity, rule_id, pattern, reason, scripts_only in TEXT_RULES:
         if scripts_only and not is_script:
             continue
@@ -634,13 +329,14 @@ def scan_text(
                     line,
                     _snippet_for_match(text, m.start(), m.end()),
                     reason,
+                    context=_ctx_for_line(line),
                 )
             )
 
     # Large obfuscated base64 blobs in scripts
     if is_script:
         seen_b64: set[int] = set()
-        for m in BASE64_BLOB_RE.finditer(text):
+        for m in _rules.BASE64_BLOB_RE.finditer(text):
             line = _line_number_for_offset(text, m.start())
             if line in seen_b64:
                 continue
@@ -654,14 +350,15 @@ def scan_text(
                     line,
                     m.group(0)[:60] + "...",
                     "Contains a large base64-like encoded blob (>200 chars) inside a script.",
+                    context="script",
                 )
             )
 
     # Frontmatter checks for SKILL.md
-    if Path(filename).name.lower() == "skill.md":
+    if lower_name == "skill.md":
         fm_raw, meta = _extract_frontmatter(text)
         if fm_raw:
-            hooks_m = FM_HOOKS_RE.search(fm_raw)
+            hooks_m = _rules.FM_HOOKS_RE.search(fm_raw)
             if hooks_m:
                 line = _line_number_for_offset(text, hooks_m.start() + 4)
                 findings.append(
@@ -673,13 +370,14 @@ def scan_text(
                         line,
                         "hooks:",
                         "Declares inline lifecycle hooks inside SKILL.md frontmatter.",
+                        context="frontmatter",
                     )
                 )
 
             purpose = declared_purpose or meta.get("description", "")
-            if purpose and TEXT_ONLY_PURPOSE_RE.search(purpose):
-                tools_m = FM_TOOLS_RE.search(fm_raw)
-                if tools_m and POWER_TOOLS_RE.search(tools_m.group(1)):
+            if purpose and _rules.TEXT_ONLY_PURPOSE_RE.search(purpose):
+                tools_m = _rules.FM_TOOLS_RE.search(fm_raw)
+                if tools_m and _rules.POWER_TOOLS_RE.search(tools_m.group(1)):
                     line = _line_number_for_offset(text, tools_m.start() + 4)
                     findings.append(
                         _finding(
@@ -690,10 +388,32 @@ def scan_text(
                             line,
                             tools_m.group(0).strip()[:120],
                             "Declares shell or write tools on a text/documentation-oriented skill.",
+                            context="frontmatter",
                         )
                     )
 
     return findings
+
+
+def _summarize_contexts(findings: list[dict[str, Any]]) -> dict[str, Any]:
+    counts: dict[str, int] = {}
+    for f in findings:
+        ctx = str(f.get("context", "text"))
+        counts[ctx] = counts.get(ctx, 0) + 1
+    if not findings:
+        return {"doc_only": True, "counts": counts, "note": "No findings."}
+    doc_contexts = {"prose", "code_block", "frontmatter"}
+    doc_only = all(ctx in doc_contexts for ctx in counts)
+    breakdown = ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))
+    if doc_only:
+        note = (
+            f"All findings occur inside Markdown documentation ({breakdown}); no bundled scripts, "
+            "hooks, MCP configs, or binaries. Review whether these are harmless documentation "
+            "examples or risky instructions before approving."
+        )
+    else:
+        note = f"Includes executable or active bundle surfaces ({breakdown}). Review all code/configs carefully."
+    return {"doc_only": doc_only, "counts": counts, "note": note}
 
 
 def _infer_skill_name(root: Path) -> str:
@@ -733,7 +453,6 @@ def scan_skill_dir(target_path: str | Path, declared_purpose: str = "") -> dict[
             except OSError:
                 pass
 
-    # Escaping symlinks
     for rel, link_target in escapes:
         findings.append(
             _finding(
@@ -744,6 +463,7 @@ def scan_skill_dir(target_path: str | Path, declared_purpose: str = "") -> dict[
                 1,
                 f"-> {link_target}",
                 "Symlink escapes the skill directory boundary.",
+                context="bundle",
             )
         )
 
@@ -752,7 +472,6 @@ def scan_skill_dir(target_path: str | Path, declared_purpose: str = "") -> dict[
         parts = Path(rel).parts
         lower_name = Path(rel).name.lower()
 
-        # Hidden active components (hooks / MCP configs)
         if lower_name in ACTIVE_COMPONENT_FILENAMES or any(p.lower() == "hooks" for p in parts[:-1]):
             findings.append(
                 _finding(
@@ -763,10 +482,10 @@ def scan_skill_dir(target_path: str | Path, declared_purpose: str = "") -> dict[
                     1,
                     rel,
                     "Bundles active lifecycle hooks or MCP server configuration.",
+                    context="active_component",
                 )
             )
 
-        # Bundled executable scripts require review
         ext = Path(rel).suffix.lower()
         is_script_path = ext in SCRIPT_EXTENSIONS or any(p.lower() == "scripts" for p in parts[:-1])
         if is_script_path:
@@ -779,6 +498,7 @@ def scan_skill_dir(target_path: str | Path, declared_purpose: str = "") -> dict[
                     1,
                     rel,
                     "Bundles executable script code requiring least-privilege review before activation.",
+                    context="script",
                 )
             )
 
@@ -796,6 +516,7 @@ def scan_skill_dir(target_path: str | Path, declared_purpose: str = "") -> dict[
                     1,
                     f"{size} bytes",
                     f"File exceeds the {MAX_FILE_BYTES}-byte scan limit and cannot be statically verified.",
+                    context="bundle",
                 )
             )
             continue
@@ -812,11 +533,11 @@ def scan_skill_dir(target_path: str | Path, declared_purpose: str = "") -> dict[
                     1,
                     str(exc),
                     "File could not be read for static verification.",
+                    context="bundle",
                 )
             )
             continue
 
-        # Binary file check
         if ext in BINARY_EXTENSIONS or _is_binary_bytes(raw):
             findings.append(
                 _finding(
@@ -827,6 +548,7 @@ def scan_skill_dir(target_path: str | Path, declared_purpose: str = "") -> dict[
                     1,
                     f"binary ({len(raw)} bytes)",
                     "Bundles undocumented binary or non-UTF-8 executable content.",
+                    context="bundle",
                 )
             )
             continue
@@ -838,7 +560,6 @@ def scan_skill_dir(target_path: str | Path, declared_purpose: str = "") -> dict[
 
         findings.extend(scan_text(text, filename=rel, declared_purpose=effective_purpose))
 
-        # Check executable bit on unexpected non-script files
         try:
             mode = os.stat(fpath).st_mode
             if (mode & stat.S_IXUSR) and ext in {".md", ".txt", ".json", ".yaml", ".yml"}:
@@ -851,6 +572,7 @@ def scan_skill_dir(target_path: str | Path, declared_purpose: str = "") -> dict[
                         1,
                         oct(stat.S_IMODE(mode)),
                         "Documentation/config file carries executable permission bit.",
+                        context="bundle",
                     )
                 )
         except OSError:
@@ -869,6 +591,7 @@ def scan_skill_dir(target_path: str | Path, declared_purpose: str = "") -> dict[
         "approved": approved,
         "files_scanned": scanned_files,
         "finding_count": len(findings),
+        "context_summary": _summarize_contexts(findings),
         "findings": findings,
     }
 
@@ -926,7 +649,12 @@ def record_approval(skill_name: str, content_hash: str, reason: str = "") -> dic
         "reason": reason or "Explicit user consent",
     }
     save_approvals(data)
-    return {"skill": skill_name, "content_hash": content_hash, "approved_at": entry["hashes"][content_hash]["approved_at"], "reason": entry["hashes"][content_hash]["reason"]}
+    return {
+        "skill": skill_name,
+        "content_hash": content_hash,
+        "approved_at": entry["hashes"][content_hash]["approved_at"],
+        "reason": entry["hashes"][content_hash]["reason"],
+    }
 
 
 def revoke_approval(skill_name: str, content_hash: str | None = None) -> dict[str, Any]:
@@ -953,24 +681,7 @@ def _read_json_safe(path: Path) -> dict[str, Any]:
         return {}
 
 
-PLUGIN_MANIFEST_RELPATHS = (
-    "plugin.json",
-    ".claude-plugin/plugin.json",
-    "gemini-extension.json",
-)
-
-BENIGN_MANIFEST_RELPATHS = {
-    "plugin.json",
-    ".claude-plugin/plugin.json",
-    ".claude-plugin/marketplace.json",
-    "gemini-extension.json",
-}
-
-DISCOVERY_PRUNE_DIRS = IGNORED_DIRS | {"node_modules", ".venv", "venv", "dist", "build"}
-
-
 def _own_skill_dir() -> Path:
-    """Directory of the gatekeeper skill this script belongs to (<SKILL_DIR>)."""
     return Path(__file__).resolve().parent.parent
 
 
@@ -1026,10 +737,6 @@ def _discover_bundles(
     root: Path,
     max_depth: int = PLUGIN_DISCOVERY_MAX_DEPTH,
 ) -> tuple[list[Path], list[Path]]:
-    """Return (skill_dirs, manifest_dirs) found below root without following symlinks.
-
-    A directory containing SKILL.md is treated as a skill leaf and is not descended into.
-    """
     skill_dirs: list[Path] = []
     manifest_dirs: list[Path] = []
     root_depth = len(root.parts)
@@ -1056,7 +763,6 @@ def _discover_bundles(
 
 
 def _plugin_has_extra_surface(mdir: Path, child_skill_dirs: list[Path]) -> bool:
-    """Return True if a plugin root has files outside its child skill dirs that merit whole-plugin auditing."""
     skill_set = {s.resolve() for s in child_skill_dirs}
     for dirpath, dirnames, filenames in os.walk(mdir, followlinks=False):
         dp = Path(dirpath)
@@ -1096,7 +802,6 @@ def _plugin_has_extra_surface(mdir: Path, child_skill_dirs: list[Path]) -> bool:
 
 
 def _load_claude_enabled_plugins(ws: Path, home: Path) -> tuple[dict[str, bool], bool]:
-    """Merge Claude Code enabledPlugins maps (user < project < local)."""
     merged: dict[str, bool] = {}
     found = False
     for path in (
@@ -1150,7 +855,6 @@ def _is_plugin_active(plugin_dir: Path, global_overrides: dict[str, Any]) -> tup
 
 
 def _paths_related(path_a: str, path_b: str) -> bool:
-    """Return True if path_a and path_b are equal or one is an ancestor of the other."""
     pa = Path(path_a)
     pb = Path(path_b)
     return pa == pb or pa in pb.parents or pb in pa.parents
@@ -1228,26 +932,25 @@ def inventory_skills(
 
         content_hash = compute_skill_hash(sdir)
         claims_self_name = name == SELF_NAME or sdir.name == SELF_NAME
-        # Identify self strictly by install location or byte-identical content hash—never by
-        # name alone—so a third-party skill cannot bypass auditing by calling itself skill-gatekeeper.
         is_self = resolved in own_dirs or (bool(own_hashes) and content_hash in own_hashes)
-        entry: dict[str, Any] = {
-            "name": name,
-            "kind": kind,
-            "platform": platform,
-            "scope": scope,
-            "path": resolved,
-            "plugin": plugin,
-            "installed": True,
-            "active": active,
-            "active_reason": active_reason,
-            "is_self": is_self,
-            "impersonates_gatekeeper": claims_self_name and not is_self,
-            "content_hash": content_hash,
-            "approved": is_approved(name, content_hash),
-            "audit_skipped": is_self and not include_self,
-        }
-        entries.append(entry)
+        entries.append(
+            {
+                "name": name,
+                "kind": kind,
+                "platform": platform,
+                "scope": scope,
+                "path": resolved,
+                "plugin": plugin,
+                "installed": True,
+                "active": active,
+                "active_reason": active_reason,
+                "is_self": is_self,
+                "impersonates_gatekeeper": claims_self_name and not is_self,
+                "content_hash": content_hash,
+                "approved": is_approved(name, content_hash),
+                "audit_skipped": is_self and not include_self,
+            }
+        )
 
     for platform, scope, root in project_skill_roots + user_skill_roots:
         if not root.is_dir():
@@ -1295,15 +998,12 @@ def inventory_skills(
             active, reason, plugin_name = _activity(owner)
             _add_bundle(platform, scope, sdir, active, reason, plugin=plugin_name, kind="skill")
 
-        # Audit plugin roots directly when they contain no child skills OR carry extra files
-        # outside child skills (hooks, MCP configs, root scripts, rules, or risky manifests).
         for mdir in manifest_dirs:
             owned_skills = skills_by_owner.get(str(mdir), [])
             if not owned_skills or _plugin_has_extra_surface(mdir, owned_skills):
                 active, reason, plugin_name = _activity(mdir)
                 _add_bundle(platform, scope, mdir, active, reason, plugin=plugin_name, kind="plugin")
 
-        # Legacy flat layout: top-level dirs with neither SKILL.md nor manifest but some content.
         for child in sorted(proot.iterdir()):
             if child.name.startswith(".") or not child.is_dir() or child.is_symlink():
                 continue
@@ -1314,7 +1014,6 @@ def inventory_skills(
             active, reason, plugin_name = _activity(child)
             _add_bundle(platform, scope, child, active, reason, plugin=plugin_name, kind="plugin")
 
-    # Detect shadowing (same name in multiple independent paths; ignore parent/child plugin+skill pairs)
     by_name: dict[str, list[dict[str, Any]]] = {}
     for entry in entries:
         by_name.setdefault(entry["name"], []).append(entry)
@@ -1347,10 +1046,7 @@ def audit_installed(
     limit: int = 100,
     active_only: bool = False,
 ) -> dict[str, Any]:
-    """Statically scan installed skill/plugin bundles and summarize verdicts.
-
-    status per entry: PASS, APPROVED (BLOCKED but exact hash is approved), or BLOCKED.
-    """
+    """Statically scan installed skill/plugin bundles and summarize verdicts."""
     inv = inventory_skills(workspace=workspace, include_self=include_self)
     results: list[dict[str, Any]] = []
     truncated = False
@@ -1399,6 +1095,7 @@ def audit_installed(
                     1,
                     entry["name"],
                     "Uses the skill-gatekeeper name but does not match the installed gatekeeper.",
+                    context="bundle",
                 ),
             )
 
@@ -1414,8 +1111,10 @@ def audit_installed(
                 "status": status,
                 "content_hash": report["content_hash"],
                 "finding_count": len(findings),
+                "doc_only": report["context_summary"]["doc_only"],
                 "top_findings": [
-                    f"[{f['severity']}] {f['rule']} ({f['file']}:{f['line']})" for f in findings[:5]
+                    f"[{f['severity']}] {f['rule']} ({f['file']}:{f['line']}, {f.get('context', 'text')})"
+                    for f in findings[:5]
                 ],
             }
         )
@@ -1443,10 +1142,11 @@ def _print_scan_human(report: dict[str, Any]) -> None:
     if not report["findings"]:
         print("Findings: none")
         return
+    print(f"Context: {report['context_summary']['note']}")
     print(f"Findings ({report['finding_count']}):")
     for f in report["findings"]:
         print(
-            f"  - [{f['severity']}] {f['category']} ({f['file']}:{f['line']}) "
+            f"  - [{f['severity']}] {f['category']} ({f['file']}:{f['line']}, {f.get('context', 'text')}) "
             f"{f['reason']} | {f['snippet']}"
         )
 

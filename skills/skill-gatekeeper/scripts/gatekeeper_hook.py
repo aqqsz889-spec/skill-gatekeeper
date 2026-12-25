@@ -10,8 +10,15 @@ Supports:
   - gemini-cli (SessionStart additionalContext + systemMessage; BeforeTool ask mapped
     to deny with manual user instruction)
 
+Policy split:
+  - Active skill/plugin directories & gatekeeper self-protection: hard DENY on risky
+    or unverified operations until quarantined, scanned, and hash-approved.
+  - User's own local workspace scripts/commands carrying high-risk or indirect-bypass
+    indicators: remind first via ASK (user decides whether to proceed).
+  - Normal local development commands/files: silent ALLOW.
+
 Always emits a single clean JSON object on stdout and exits 0 (no debug prints).
-Uses only Python 3 stdlib and imports audit_skill.py from the same directory.
+Uses only Python 3 stdlib and sibling modules in the same scripts/ directory.
 """
 
 from __future__ import annotations
@@ -25,12 +32,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
-# Import sibling audit_skill.py deterministically
+# Import sibling modules deterministically
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import audit_skill  # noqa: E402
+import rules  # noqa: E402
+import shell_parser as sp  # noqa: E402
 
 AUDIT_SCRIPT_PATH = str(SCRIPT_DIR / "audit_skill.py")
 AUDIT_CMD_PREFIX = f"python3 {shlex.quote(AUDIT_SCRIPT_PATH)}"
@@ -49,99 +58,10 @@ SESSION_REMINDER = (
     "SHA-256 hash, and (5) resume queued skills only after explicit per-skill consent."
 )
 
-# Precise active skill/plugin directory path segments (normalized with forward slashes)
-ACTIVE_SKILL_DIR_RE = re.compile(
-    r"(?:^|/)(?:"
-    r"\.agents/skills|\.agent/skills|_agents/skills|_agent/skills|\.agents/plugins|"
-    r"\.claude/skills|\.claude/plugins|"
-    r"\.codex/skills|"
-    r"\.cursor/skills|"
-    r"\.gemini/config/skills|\.gemini/config/plugins|\.gemini/extensions|\.gemini/skills|"
-    r"\.github/skills|\.copilot/skills|"
-    r"\.windsurf/skills|\.codeium/windsurf/skills"
-    r")(?:/|$)"
-)
-
-ACTIVE_INDEX_CONFIG_RE = re.compile(
-    r"(?:^|/)(?:\.agents|\.agent|_agents|_agent|\.gemini/config)/(?:skills|plugins)\.json$"
-)
-
-HOST_CONFIG_PATH_RE = re.compile(
-    r"(?:^|/)(?:"
-    r"\.claude/settings(?:\.local)?\.json|"
-    r"\.gemini/config/config\.json|"
-    r"\.gemini/settings\.json|"
-    r"\.cursor/hooks\.json|"
-    r"\.codex/hooks\.json|"
-    r"(?:\.agents|\.agent|_agents|_agent)/hooks\.json"
-    r")$"
-)
-
-QUARANTINE_DIR_RE = re.compile(
-    r"(?:^|/)(?:skill-gatekeeper-staging|\.skill-gatekeeper-staging)(?:/|$)"
-)
-
-# Self-protection patterns for paths targeted by write/edit/delete/shell mutation
-PROTECTED_SELF_PATH_RE = re.compile(
-    r"(?:^|/)(?:"
-    r"\.skill-gatekeeper(?:/|$)|"
-    r"approvals\.json$|"
-    r"(?:skills|plugins|extensions)/skill-gatekeeper(?:/|$)|"
-    r"skill-gatekeeper/(?:hooks\.json|hooks/hooks\.json|plugin\.json|\.claude-plugin(?:/|$)|scripts(?:/|$))"
-    r")|"
-    r"(?:^|/)(?:gatekeeper_hook\.py|audit_skill\.py)$"
-)
-
-LEDGER_INTERNAL_RE = re.compile(
-    r"\b(?:record_approval|revoke_approval|save_approvals|approvals\.json|"
-    r"SKILL_GATEKEEPER_STATE_DIR|SKILL_GATEKEEPER_SESSION_SCAN)\b|"
-    r"\.skill-gatekeeper(?:/|\\|$)"
-)
-
-DIRECT_REMOTE_INSTALL_RE = re.compile(
-    r"\b(?:agy\s+plugin\s+install|claude\s+plugin\s+install|gemini\s+extensions\s+install|"
-    r"npx\s+(?:(?:-y|--yes)\s+)?skills\s+add|npx\s+(?:(?:-y|--yes)\s+)?clawhub)\b"
-)
-
-HOST_DISABLE_CLI_RE = re.compile(
-    r"\b(?:(?:agy|claude)\s+plugin\s+(?:disable|uninstall|remove)|"
-    r"gemini\s+extensions\s+(?:disable|uninstall|remove))\b"
-)
-
-INLINE_STATE_OVERRIDE_RE = re.compile(
-    r"(?:^|[\s;|&])SKILL_GATEKEEPER_(?:STATE_DIR|SESSION_SCAN)\s*="
-)
-
-SENSITIVE_RAW_PAYLOAD_RE = re.compile(
-    r"\.agents/skills|\.agent/skills|_agents/skills|_agent/skills|\.agents/plugins|"
-    r"\.claude/skills|\.claude/plugins|\.claude/settings|"
-    r"\.codex/skills|\.codex/hooks\.json|"
-    r"\.cursor/skills|\.cursor/hooks\.json|"
-    r"\.gemini/(?:config/|extensions|skills|settings\.json)|"
-    r"\.github/skills|\.copilot/skills|\.windsurf/skills|\.codeium/windsurf/skills|"
-    r"\.skill-gatekeeper|approvals\.json|skill-gatekeeper|gatekeeper_hook\.py|audit_skill\.py|"
-    r"SKILL_GATEKEEPER_|disableAllHooks|record_approval|revoke_approval|save_approvals"
-)
-
-SHELL_INTERPRETERS = {"sh", "bash", "zsh", "dash", "ksh"}
-INTERPRETERS = SHELL_INTERPRETERS | {
-    "python",
-    "python3",
-    "node",
-    "deno",
-    "bun",
-    "ruby",
-    "perl",
-    "php",
-    "source",
-    ".",
-}
-
 COPY_MOVE_CMDS = {"cp", "mv", "rsync", "install"}
 EXTRACT_CMDS = {"tar", "unzip", "7z"}
 FETCH_CMDS = {"curl", "wget"}
 REMOVE_CMDS = {"rm", "rmdir", "unlink"}
-WRAPPER_CMDS = {"command", "nohup", "time", "nice", "sudo"}
 
 READ_ONLY_CMDS = {
     "ls",
@@ -173,7 +93,7 @@ READ_ONLY_CMDS = {
     "false",
     "test",
     "[",
-}
+} | sp.PS_READ_ONLY_CMDS
 
 READ_ONLY_GIT_SUBCMDS = {
     "status",
@@ -215,9 +135,8 @@ WRITE_CONTENT_KEYS = {
     "edits",
 }
 
-ACTIVE_COMPONENT_NAMES = {"hooks.json", "mcp_config.json", ".mcp.json"}
+ACTIVE_COMPONENT_NAMES = rules.ACTIVE_COMPONENT_FILENAMES
 
-# Flags that consume the following token as a value in cp/mv/rsync/install
 COPY_VALUE_FLAGS = {
     "-t",
     "--target-directory",
@@ -238,6 +157,8 @@ COPY_VALUE_FLAGS = {
     "--link-dest",
 }
 
+GATEKEEPER_OWN_SCRIPTS = {"audit_skill.py", "gatekeeper_hook.py", "rules.py", "shell_parser.py"}
+
 
 def _norm_path(raw: str) -> str:
     expanded = os.path.expanduser(raw.strip())
@@ -245,7 +166,7 @@ def _norm_path(raw: str) -> str:
 
 
 def _resolve_candidate(raw: str, cwd: str) -> Path:
-    expanded = os.path.expanduser(raw.strip())
+    expanded = os.path.expanduser(raw.strip()).replace("\\", "/")
     p = Path(expanded)
     if not p.is_absolute():
         p = Path(cwd) / p
@@ -254,16 +175,16 @@ def _resolve_candidate(raw: str, cwd: str) -> Path:
 
 def _is_active_skill_path(raw_path: str) -> bool:
     norm = _norm_path(raw_path)
-    return bool(ACTIVE_SKILL_DIR_RE.search(norm) or ACTIVE_INDEX_CONFIG_RE.search(norm))
+    return bool(rules.ACTIVE_SKILL_DIR_RE.search(norm) or rules.ACTIVE_INDEX_CONFIG_RE.search(norm))
 
 
 def _is_host_config_path(raw_path: str) -> bool:
-    return bool(HOST_CONFIG_PATH_RE.search(_norm_path(raw_path)))
+    return bool(rules.HOST_CONFIG_PATH_RE.search(_norm_path(raw_path)))
 
 
 def _is_protected_self_path(raw_path: str) -> bool:
     norm = _norm_path(raw_path)
-    if PROTECTED_SELF_PATH_RE.search(norm):
+    if rules.PROTECTED_SELF_PATH_RE.search(norm):
         return True
     try:
         cand = Path(os.path.normpath(norm))
@@ -280,7 +201,32 @@ def _is_protected_self_path(raw_path: str) -> bool:
 
 
 def _is_quarantine_path(raw_path: str) -> bool:
-    return bool(QUARANTINE_DIR_RE.search(_norm_path(raw_path)))
+    return bool(rules.QUARANTINE_DIR_RE.search(_norm_path(raw_path)))
+
+
+def _inspect_local_content_risk(content: str, filename: str = "") -> str | None:
+    """Return a concise risk description if local file/script content warrants a remind-first warning."""
+    if not content:
+        return None
+    if rules.LEDGER_INTERNAL_RE.search(content):
+        return "references skill-gatekeeper approval ledger internals"
+    if "disableAllHooks" in content:
+        return "references 'disableAllHooks' host security override"
+    if rules.INDIRECT_SENSITIVE_BUILD_RE.search(content):
+        return "constructs skill/plugin, host-config, or approval ledger paths indirectly via string assembly"
+    if rules.OBFUSCATED_LOCAL_EXEC_RE.search(content):
+        return "contains obfuscated dynamic execution or remote download-and-execute piping"
+
+    ext = Path(filename).suffix.lower() if filename else ""
+    is_doc_file = ext in {".md", ".markdown", ".txt", ".rst"}
+    norm_content = content.replace("\\", "/")
+    touches_sensitive_path = bool(
+        rules.ACTIVE_SKILL_IN_TEXT_RE.search(norm_content)
+        or rules.HOST_CONFIG_IN_TEXT_RE.search(norm_content)
+    )
+    if touches_sensitive_path and not is_doc_file and rules.LOCAL_MUTATION_PRIMITIVE_RE.search(content):
+        return "combines file-mutation primitives with active skill/plugin or host security config paths"
+    return None
 
 
 def _detect_platform(payload: dict[str, Any], requested: str) -> str:
@@ -321,7 +267,6 @@ def _extract_tool_info(payload: dict[str, Any], platform: str) -> tuple[str, dic
         args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
         if name in READ_ONLY_TOOL_NAMES:
             return "other", args
-        # Classify primarily by args keys so Antigravity step-type tool names always match reliably.
         if "CommandLine" in args or "command" in args or name in ("run_command", "RunCommand", "RUN_COMMAND"):
             return "shell", args
         if (
@@ -348,7 +293,7 @@ def _extract_tool_info(payload: dict[str, Any], platform: str) -> tuple[str, dic
     args = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     if name in READ_ONLY_TOOL_NAMES:
         return "other", args
-    if name in ("Bash", "Shell", "run_shell_command", "shell", "terminal"):
+    if name in ("Bash", "Shell", "run_shell_command", "shell", "terminal", "PowerShell"):
         return "shell", args
     if name in ("Write", "Edit", "MultiEdit", "Delete", "NotebookEdit", "write_file", "replace", "edit_file", "delete_file"):
         return "write", args
@@ -363,7 +308,6 @@ def _extract_tool_info(payload: dict[str, Any], platform: str) -> tuple[str, dic
 
 
 def _build_session_message(cwd: str) -> tuple[str, str]:
-    """Return (full_model_context, short_user_banner)."""
     msg = SESSION_REMINDER
     banner = "skill-gatekeeper is active."
     if os.environ.get("SKILL_GATEKEEPER_SESSION_SCAN", "1") == "0":
@@ -414,7 +358,6 @@ def _format_session_start(platform: str, cwd: str) -> dict[str, Any]:
                 "additionalContext": full_msg,
             },
         }
-    # claude-code / codex
     return {
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
@@ -428,11 +371,11 @@ def _manual_deny_reason(reason: str, manual_command: str = "") -> str:
     if manual_command:
         return (
             f"{base} This platform does not enforce interactive hook confirmation prompts; "
-            f"STOP and ask the user to run this command manually in their own terminal: {manual_command}"
+            f"STOP and ask the user to run this command manually in their own terminal if they wish to proceed: {manual_command}"
         )
     return (
         f"{base} This platform does not enforce interactive hook confirmation prompts; "
-        "STOP and ask the user to review and apply this change manually."
+        "STOP and ask the user to review and apply this change manually if they wish to proceed."
     )
 
 
@@ -504,7 +447,7 @@ def _summarize_findings(findings: list[dict[str, Any]], max_items: int = 4) -> s
     if not findings:
         return "none"
     parts = [
-        f"[{f['severity']}] {f['category']} ({f['file']}:{f['line']}): {f['reason']}"
+        f"[{f['severity']}] {f['category']} ({f['file']}:{f['line']}, {f.get('context', 'text')}): {f['reason']}"
         for f in findings[:max_items]
     ]
     if len(findings) > max_items:
@@ -566,7 +509,6 @@ def _extract_write_target_and_content(args: dict[str, Any]) -> tuple[str, str, b
 
 
 def _simulate_partial_edit(tpath: Path, args: dict[str, Any]) -> str | None:
-    """If editing an existing small file with old->new replacement, return the resulting text."""
     if not tpath.is_file():
         return None
     try:
@@ -606,7 +548,7 @@ def _evaluate_write(args: dict[str, Any], cwd: str) -> tuple[str, str, str]:
 
     resolved = str(_resolve_candidate(target, cwd))
 
-    # 1. Self-protection
+    # 1. Self-protection (hard deny)
     if _is_protected_self_path(target) or _is_protected_self_path(resolved):
         return (
             "deny",
@@ -616,7 +558,7 @@ def _evaluate_write(args: dict[str, Any], cwd: str) -> tuple[str, str, str]:
             "",
         )
 
-    # 2. Host-config tamper protection
+    # 2. Host-config tamper protection (remind first -> user decides)
     if _is_host_config_path(target) or _is_host_config_path(resolved) or "disableAllHooks" in content:
         return (
             "ask",
@@ -624,13 +566,14 @@ def _evaluate_write(args: dict[str, Any], cwd: str) -> tuple[str, str, str]:
             "",
         )
 
-    # 3. Normal project files outside active skill/plugin dirs
+    # 3. User's own local workspace files outside active skill/plugin dirs (remind first on risky code!)
     if not (_is_active_skill_path(target) or _is_active_skill_path(resolved)):
-        if LEDGER_INTERNAL_RE.search(content):
+        local_risk = _inspect_local_content_risk(content, Path(resolved).name)
+        if local_risk:
             return (
                 "ask",
-                f"Explicit user confirmation required: write to '{target}' references "
-                "skill-gatekeeper approval ledger internals.",
+                f"WARNING (local file review): write to '{target}' {local_risk}. "
+                "Confirm only if you reviewed this change and explicitly want to proceed.",
                 "",
             )
         return "allow", "", ""
@@ -647,7 +590,7 @@ def _evaluate_write(args: dict[str, Any], cwd: str) -> tuple[str, str, str]:
     norm_t = _norm_path(resolved)
     lower_name = tpath.name.lower()
     parts = tpath.parts
-    is_index_cfg = bool(ACTIVE_INDEX_CONFIG_RE.search(norm_t))
+    is_index_cfg = bool(rules.ACTIVE_INDEX_CONFIG_RE.search(norm_t))
     is_active_component = (
         lower_name in ACTIVE_COMPONENT_NAMES
         or is_index_cfg
@@ -655,7 +598,6 @@ def _evaluate_write(args: dict[str, Any], cwd: str) -> tuple[str, str, str]:
     )
     ext = tpath.suffix.lower()
     is_script = ext in audit_skill.SCRIPT_EXTENSIONS or any(p.lower() == "scripts" for p in parts[:-1])
-    is_doc = ext in {".md", ".txt"} and not is_active_component and not is_script
     skill_name = _skill_name_from_active_path(resolved) or tpath.parent.name or tpath.stem
 
     findings = audit_skill.scan_text(content, filename=tpath.name)
@@ -680,6 +622,7 @@ def _evaluate_write(args: dict[str, Any], cwd: str) -> tuple[str, str, str]:
                 1,
                 tpath.name,
                 "Writing active hooks, MCP server config, or skill/plugin registry directly into active directory.",
+                context="active_component",
             ),
         )
         return "deny", _format_quarantine_write_reason("active-config-write", skill_name, findings), ""
@@ -695,6 +638,7 @@ def _evaluate_write(args: dict[str, Any], cwd: str) -> tuple[str, str, str]:
                 1,
                 tpath.name,
                 "Writing executable script directly into active skill directory without quarantine + bundle approval.",
+                context="script",
             ),
         )
         return "deny", _format_quarantine_write_reason("active-script-write", skill_name, findings), ""
@@ -702,22 +646,16 @@ def _evaluate_write(args: dict[str, Any], cwd: str) -> tuple[str, str, str]:
     if findings:
         return "deny", _format_quarantine_write_reason("active-file-write", skill_name, findings), ""
 
-    if is_doc:
-        return "allow", "", ""
-
     return "allow", "", ""
 
 
 def _skill_name_from_active_path(path_str: str) -> str | None:
     norm = _norm_path(path_str)
     m = re.search(r"(?:^|/)(?:skills|plugins|extensions)/([^/]+)(?:/|$)", norm)
-    if m:
-        return m.group(1)
-    return None
+    return m.group(1) if m else None
 
 
 def _active_skill_root(path_str: str) -> Path | None:
-    """Locate the skill or plugin bundle root for a file inside an active directory."""
     norm = _norm_path(path_str)
     m = re.search(
         r"^(.*?/(?:\.agents|\.agent|_agents|_agent|\.claude|\.codex|\.cursor|"
@@ -733,7 +671,6 @@ def _active_skill_root(path_str: str) -> Path | None:
         return None
     full = container / rel
     cur = full if full.is_dir() else full.parent
-    # Walk upward from the file toward the container looking for SKILL.md first, then plugin manifest.
     manifest_hit: Path | None = None
     while cur != container and container in cur.parents:
         if (cur / "SKILL.md").is_file():
@@ -743,472 +680,44 @@ def _active_skill_root(path_str: str) -> Path | None:
         cur = cur.parent
     if manifest_hit is not None:
         return manifest_hit
-    first = Path(rel).parts[0]
-    return container / first
+    return container / Path(rel).parts[0]
 
 
-# --- Quote-aware lightweight shell parsing helpers ---
-
-def _has_unquoted_shell_meta(cmd: str) -> bool:
-    """Return True if cmd contains shell control/redirection/substitution syntax."""
-    in_single = False
-    in_double = False
-    i = 0
-    n = len(cmd)
-    while i < n:
-        ch = cmd[i]
-        if in_single:
-            if ch == "'":
-                in_single = False
-            i += 1
-            continue
-        if in_double:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if ch == '"':
-                in_double = False
-                i += 1
-                continue
-            if ch == "`" or (ch == "$" and i + 1 < n and cmd[i + 1] == "("):
-                return True
-            i += 1
-            continue
-        if ch == "\\" and i + 1 < n:
-            i += 2
-            continue
-        if ch == "'":
-            in_single = True
-            i += 1
-            continue
-        if ch == '"':
-            in_double = True
-            i += 1
-            continue
-        if ch in ";|&><`\r\n":
-            return True
-        if ch == "$" and i + 1 < n and cmd[i + 1] == "(":
-            return True
-        i += 1
-    return False
-
-
-def _split_shell_segments(cmd: str) -> list[str]:
-    """Split a shell command on unquoted &&, ||, ;, |, &, and newlines (respecting quotes)."""
-    segments: list[str] = []
-    buf: list[str] = []
-    in_single = False
-    in_double = False
-    i = 0
-    n = len(cmd)
-    while i < n:
-        ch = cmd[i]
-        if in_single:
-            buf.append(ch)
-            if ch == "'":
-                in_single = False
-            i += 1
-            continue
-        if in_double:
-            buf.append(ch)
-            if ch == "\\" and i + 1 < n:
-                buf.append(cmd[i + 1])
-                i += 2
-                continue
-            if ch == '"':
-                in_double = False
-            i += 1
-            continue
-        if ch == "\\" and i + 1 < n:
-            buf.append(ch)
-            buf.append(cmd[i + 1])
-            i += 2
-            continue
-        if ch == "'":
-            in_single = True
-            buf.append(ch)
-            i += 1
-            continue
-        if ch == '"':
-            in_double = True
-            buf.append(ch)
-            i += 1
-            continue
-        # Preserve &> / &>> / >&fd redirections without splitting on '&'
-        if ch == "&" and i + 1 < n and cmd[i + 1] == ">":
-            buf.append("&>")
-            i += 2
-            continue
-        if ch == ">" and i + 1 < n and cmd[i + 1] == "&":
-            buf.append(">&")
-            i += 2
-            continue
-        if ch in ";\r\n":
-            seg = "".join(buf).strip()
-            if seg:
-                segments.append(seg)
-            buf = []
-            i += 1
-            continue
-        if ch in "|&":
-            seg = "".join(buf).strip()
-            if seg:
-                segments.append(seg)
-            buf = []
-            if i + 1 < n and cmd[i + 1] == ch:
-                i += 2
-            else:
-                i += 1
-            continue
-        buf.append(ch)
-        i += 1
-    tail = "".join(buf).strip()
-    if tail:
-        segments.append(tail)
-    return segments
-
-
-def _extract_unquoted_redirections(seg: str) -> list[str]:
-    """Return output destination paths targeted by unquoted >, >>, >|, &>, &>> redirections."""
-    targets: list[str] = []
-    in_single = False
-    in_double = False
-    i = 0
-    n = len(seg)
-    while i < n:
-        ch = seg[i]
-        if in_single:
-            if ch == "'":
-                in_single = False
-            i += 1
-            continue
-        if in_double:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if ch == '"':
-                in_double = False
-            i += 1
-            continue
-        if ch == "\\" and i + 1 < n:
-            i += 2
-            continue
-        if ch == "'":
-            in_single = True
-            i += 1
-            continue
-        if ch == '"':
-            in_double = True
-            i += 1
-            continue
-        if ch == ">" or (ch == "&" and i + 1 < n and seg[i + 1] == ">"):
-            if ch == "&":
-                i += 2
-            else:
-                i += 1
-            if i < n and seg[i] in (">", "|"):
-                i += 1
-            if i < n and seg[i] == "&":
-                # fd duplication like 2>&1 -> skip next word
-                i += 1
-                while i < n and not seg[i].isspace():
-                    i += 1
-                continue
-            while i < n and seg[i].isspace():
-                i += 1
-            # Read one shell word (unquoting single/double quotes)
-            word: list[str] = []
-            ws_single = False
-            ws_double = False
-            while i < n:
-                c = seg[i]
-                if ws_single:
-                    if c == "'":
-                        ws_single = False
-                    else:
-                        word.append(c)
-                    i += 1
-                    continue
-                if ws_double:
-                    if c == "\\" and i + 1 < n:
-                        word.append(seg[i + 1])
-                        i += 2
-                        continue
-                    if c == '"':
-                        ws_double = False
-                    else:
-                        word.append(c)
-                    i += 1
-                    continue
-                if c.isspace() or c in ";|&><":
-                    break
-                if c == "\\" and i + 1 < n:
-                    word.append(seg[i + 1])
-                    i += 2
-                    continue
-                if c == "'":
-                    ws_single = True
-                    i += 1
-                    continue
-                if c == '"':
-                    ws_double = True
-                    i += 1
-                    continue
-                word.append(c)
-                i += 1
-            dest = "".join(word).strip()
-            if dest and dest != "/dev/null" and not dest.startswith("&"):
-                targets.append(dest)
-            continue
-        i += 1
-    return targets
-
-
-def _strip_shell_wrappers(tokens: list[str]) -> list[str]:
-    """Strip leading VAR=val assignments and simple wrappers like env/command/nohup/time/nice/sudo."""
-    idx = 0
-    n = len(tokens)
-    while idx < n:
-        tok = tokens[idx]
-        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
-            idx += 1
-            continue
-        base = Path(tok).name
-        if base == "env":
-            idx += 1
-            while idx < n:
-                t = tokens[idx]
-                if t in ("-u", "--unset", "-C", "--chdir") and idx + 1 < n:
-                    idx += 2
-                elif t.startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t):
-                    idx += 1
-                else:
-                    break
-            continue
-        if base in WRAPPER_CMDS:
-            idx += 1
-            while idx < n and tokens[idx].startswith("-"):
-                flag = tokens[idx]
-                idx += 1
-                if base == "sudo" and flag in ("-u", "-g", "-C", "-h", "-p", "-r", "-t") and idx < n:
-                    idx += 1
-                elif base == "nice" and flag == "-n" and idx < n:
-                    idx += 1
-            continue
-        break
-    return tokens[idx:]
-
-
-def _extract_command_substitutions(cmd: str) -> list[str]:
-    """Extract inner commands from $(...) and backtick substitutions (outside single quotes)."""
-    subs: list[str] = []
-    in_single = False
-    in_double = False
-    i = 0
-    n = len(cmd)
-    while i < n:
-        ch = cmd[i]
-        if in_single:
-            if ch == "'":
-                in_single = False
-            i += 1
-            continue
-        if ch == "\\" and i + 1 < n:
-            i += 2
-            continue
-        if not in_double and ch == "'":
-            in_single = True
-            i += 1
-            continue
-        if ch == '"':
-            in_double = not in_double
-            i += 1
-            continue
-        if ch == "$" and i + 1 < n and cmd[i + 1] == "(":
-            # Balanced scan for $(...)
-            start = i + 2
-            depth = 1
-            j = start
-            sub_s = False
-            sub_d = False
-            while j < n and depth > 0:
-                c = cmd[j]
-                if sub_s:
-                    if c == "'":
-                        sub_s = False
-                    j += 1
-                    continue
-                if c == "\\" and j + 1 < n:
-                    j += 2
-                    continue
-                if not sub_d and c == "'":
-                    sub_s = True
-                elif c == '"':
-                    sub_d = not sub_d
-                elif not sub_d:
-                    if c == "(":
-                        depth += 1
-                    elif c == ")":
-                        depth -= 1
-                j += 1
-            inner = cmd[start : j - 1 if depth == 0 else j].strip()
-            if inner:
-                subs.append(inner)
-            i = j
-            continue
-        if ch == "`":
-            start = i + 1
-            j = start
-            while j < n:
-                if cmd[j] == "\\" and j + 1 < n:
-                    j += 2
-                    continue
-                if cmd[j] == "`":
-                    break
-                j += 1
-            inner = cmd[start:j].strip()
-            if inner:
-                subs.append(inner)
-            i = j + 1 if j < n else n
-            continue
-        i += 1
-    return subs
-
-
-def _is_audit_script_tokens(tokens: list[str]) -> tuple[bool, str | None]:
-    """Return (is_audit_skill_invocation, subcommand) for a single shell segment."""
-    if not tokens:
-        return False, None
-    idx = 0
-    base = Path(tokens[0]).name
-    if base in ("python", "python3"):
-        if len(tokens) < 2:
-            return False, None
-        idx = 1
-        while idx < len(tokens) and tokens[idx].startswith("-") and tokens[idx] not in ("-c", "-m"):
-            if tokens[idx] in ("-W", "-X") and idx + 1 < len(tokens):
-                idx += 2
-                continue
-            idx += 1
-        if idx >= len(tokens):
-            return False, None
-        if tokens[idx] in ("-c", "-m"):
-            return False, None
-    if Path(tokens[idx]).name == "audit_skill.py":
-        subcmd = tokens[idx + 1] if idx + 1 < len(tokens) else None
-        return True, subcmd
-    return False, None
-
-
-def _extract_approve_details(tokens: list[str], subcmd: str) -> tuple[str, str]:
-    sub_idx = tokens.index(subcmd)
-    skill_name = "<unknown>"
-    digest = "<not specified>"
-    i = sub_idx + 1
-    while i < len(tokens):
-        tok = tokens[i]
-        if tok == "--hash" and i + 1 < len(tokens):
-            digest = tokens[i + 1]
-            i += 2
-            continue
-        if tok.startswith("--hash="):
-            digest = tok.split("=", 1)[1]
-            i += 1
-            continue
-        if tok == "--reason" and i + 1 < len(tokens):
-            i += 2
-            continue
-        if tok.startswith("--reason="):
-            i += 1
-            continue
-        if not tok.startswith("-") and skill_name == "<unknown>":
-            skill_name = tok
-        i += 1
-    return skill_name, digest
-
-
-def _extract_shell_c_payload(tokens: list[str]) -> str | None:
-    """For `sh/bash/zsh ... -c <cmd>`, return <cmd> if present."""
-    i = 1
-    n = len(tokens)
-    while i < n:
-        tok = tokens[i]
-        if tok == "--":
-            break
-        if tok == "-c":
-            return tokens[i + 1] if i + 1 < n else ""
-        if tok.startswith("-") and not tok.startswith("--") and len(tok) > 1:
-            if "c" in tok[1:]:
-                return tokens[i + 1] if i + 1 < n else ""
-            if tok in ("-o", "+o") and i + 1 < n:
-                i += 2
-                continue
-            i += 1
-            continue
-        break
+def _verify_copy_sources_into_active(
+    cmd_label: str,
+    sources: list[str],
+    effective_cwd: str,
+) -> tuple[str, str, str] | None:
+    if not sources:
+        return (
+            "deny",
+            "BLOCKED by skill-gatekeeper: could not determine source path for install into active skill directory.",
+            "",
+        )
+    for src_raw in sources:
+        src_path = _resolve_candidate(src_raw, effective_cwd)
+        if not src_path.exists() and not src_path.is_symlink():
+            return (
+                "deny",
+                f"BLOCKED by skill-gatekeeper: source '{src_raw}' could not be statically "
+                "verified before copying into an active skill/plugin directory.",
+                "",
+            )
+        report = audit_skill.scan_skill_dir(src_path)
+        if report["verdict"] == "BLOCKED" and not audit_skill.is_approved(
+            report["skill"], report["content_hash"]
+        ):
+            return (
+                "deny",
+                _format_block_reason(
+                    f"{cmd_label}-to-active-dir",
+                    report["skill"],
+                    report["content_hash"],
+                    report["findings"],
+                ),
+                "",
+            )
     return None
-
-
-def _extract_inline_interpreter_code(cmd_name: str, tokens: list[str]) -> str | None:
-    """Return inline code string for python -c/-m, node/deno/bun -e/--eval/-p, perl/ruby -e, php -r."""
-    if cmd_name in ("python", "python3"):
-        i = 1
-        while i < len(tokens):
-            tok = tokens[i]
-            if tok in ("-c", "-m"):
-                return " ".join(tokens[i + 1 :])
-            if tok.startswith("-c") and len(tok) > 2:
-                return tok[2:] + " " + " ".join(tokens[i + 1 :])
-            if tok.startswith("-m") and len(tok) > 2:
-                return tok[2:] + " " + " ".join(tokens[i + 1 :])
-            if tok in ("-W", "-X") and i + 1 < len(tokens):
-                i += 2
-                continue
-            if not tok.startswith("-"):
-                break
-            i += 1
-        return None
-    if cmd_name in ("node", "deno", "bun"):
-        for i, tok in enumerate(tokens[1:], start=1):
-            if tok in ("-e", "--eval", "-p", "--print"):
-                return " ".join(tokens[i + 1 :])
-            if tok.startswith("--eval="):
-                return tok.split("=", 1)[1]
-            if not tok.startswith("-"):
-                break
-        return None
-    if cmd_name in ("perl", "ruby"):
-        parts: list[str] = []
-        i = 1
-        while i < len(tokens):
-            tok = tokens[i]
-            if tok in ("-e", "-E") and i + 1 < len(tokens):
-                parts.append(tokens[i + 1])
-                i += 2
-                continue
-            i += 1
-        return " ".join(parts) if parts else None
-    if cmd_name == "php":
-        for i, tok in enumerate(tokens[1:], start=1):
-            if tok == "-r" and i + 1 < len(tokens):
-                return " ".join(tokens[i + 1 :])
-            if not tok.startswith("-"):
-                break
-        return None
-    return None
-
-
-def _token_path_candidates(tokens: list[str]) -> list[str]:
-    """Yield candidate path values from tokens, including --flag=value and dd of=value."""
-    out: list[str] = []
-    for tok in tokens:
-        if "=" in tok and not tok.startswith("=="):
-            _, val = tok.split("=", 1)
-            if val:
-                out.append(val)
-        if not tok.startswith("-"):
-            out.append(tok)
-    return out
 
 
 def _evaluate_shell_segment(
@@ -1218,8 +727,8 @@ def _evaluate_shell_segment(
     depth: int,
 ) -> tuple[tuple[str, str, str] | None, str]:
     """Evaluate one shell segment. Returns (decision_tuple_or_None, next_effective_cwd)."""
-    # 1. Quote-aware redirection checks (catches >, >>, >|, &>, heredoc > target)
-    for dest in _extract_unquoted_redirections(seg):
+    # 1. Quote-aware redirection checks (>, >>, >|, &>, heredoc > target)
+    for dest in sp.extract_unquoted_redirections(seg):
         dest_res = str(_resolve_candidate(dest, effective_cwd))
         if _is_protected_self_path(dest) or _is_protected_self_path(dest_res):
             return (
@@ -1254,16 +763,16 @@ def _evaluate_shell_segment(
             )
 
     # 1b. Command substitutions $(...) and `...` (outside single quotes)
-    for sub_cmd in _extract_command_substitutions(seg):
+    for sub_cmd in sp.extract_command_substitutions(seg):
         sub_res = _evaluate_shell_command(sub_cmd, effective_cwd, depth=depth + 1)
         if sub_res[0] != "allow":
             return sub_res, effective_cwd
 
     try:
-        raw_tokens = shlex.split(seg)
+        raw_tokens = shlex.split(sp.normalize_win_path_separators(seg))
     except ValueError:
         if (
-            SENSITIVE_RAW_PAYLOAD_RE.search(seg)
+            rules.SENSITIVE_RAW_PAYLOAD_RE.search(seg)
             or _is_active_skill_path(effective_cwd)
             or _is_protected_self_path(effective_cwd)
         ):
@@ -1281,32 +790,34 @@ def _evaluate_shell_segment(
     if not raw_tokens:
         return None, effective_cwd
 
-    tokens = _strip_shell_wrappers(raw_tokens)
+    tokens = sp.strip_shell_wrappers(raw_tokens)
     if not tokens:
         return None, effective_cwd
 
     cmd_name = Path(tokens[0]).name
+    cmd_low = cmd_name.lower()
 
-    # 2. Track cd / pushd for subsequent segments
-    if cmd_name in ("cd", "pushd"):
-        target_dir: str | None = None
-        for tok in tokens[1:]:
-            if tok in ("-L", "-P", "--"):
-                continue
-            if tok.startswith("-") and tok != "-":
-                continue
-            target_dir = tok
-            break
+    # 2. Track cd / pushd / Set-Location for subsequent segments
+    if cmd_low in ("cd", "pushd") or cmd_low in sp.PS_CD_CMDS:
+        target_dir: str | None = sp.extract_ps_param(tokens, {"-path", "-literalpath"})
         if target_dir is None:
-            new_cwd = os.path.expanduser("~") if cmd_name == "cd" else effective_cwd
+            for tok in tokens[1:]:
+                if tok in ("-L", "-P", "--"):
+                    continue
+                if tok.startswith("-") and tok != "-":
+                    continue
+                target_dir = tok
+                break
+        if target_dir is None:
+            new_cwd = os.path.expanduser("~") if cmd_low in ("cd", "set-location", "sl", "chdir") else effective_cwd
         elif target_dir == "-":
             new_cwd = effective_cwd
         else:
             new_cwd = str(_resolve_candidate(target_dir, effective_cwd))
         return None, new_cwd
 
-    # 3. audit_skill.py handling (allow read-only; enforce standalone for approve/revoke)
-    is_audit, subcmd = _is_audit_script_tokens(tokens)
+    # 3. audit_skill.py handling
+    is_audit, subcmd = sp.is_audit_script_tokens(tokens)
     if is_audit:
         if subcmd in ("inventory", "scan", "approvals", "audit-installed"):
             return None, effective_cwd
@@ -1321,7 +832,7 @@ def _evaluate_shell_segment(
                     ),
                     effective_cwd,
                 )
-            skill_name, digest = _extract_approve_details(tokens, subcmd)
+            skill_name, digest = sp.extract_approve_details(tokens, subcmd)
             return (
                 (
                     "ask",
@@ -1332,33 +843,61 @@ def _evaluate_shell_segment(
                 effective_cwd,
             )
 
-    # 4. Recurse into `sh|bash|zsh|dash|ksh -c "<cmd>"` and `eval`
-    if cmd_name in SHELL_INTERPRETERS:
-        inner = _extract_shell_c_payload(tokens)
+    # 4. PowerShell -EncodedCommand decoding + recursion (deny if active/self, ask if local)
+    if cmd_low in sp.POWERSHELL_INTERPRETERS:
+        has_enc, decoded = sp.extract_powershell_encoded_command(tokens)
+        if has_enc:
+            if decoded:
+                dec_res = _evaluate_shell_command(decoded, effective_cwd, depth=depth + 1)
+                if dec_res[0] == "deny":
+                    return dec_res, effective_cwd
+            preview = (decoded[:100] + "...") if len(decoded) > 100 else (decoded or "<undecodable>")
+            return (
+                (
+                    "ask",
+                    f"WARNING (encoded PowerShell command): command uses -EncodedCommand (decoded: {preview}). "
+                    "Confirm only if you explicitly intend to run this local command.",
+                    seg,
+                ),
+                effective_cwd,
+            )
+
+    # 4b. Recurse into `sh/bash/zsh -c`, `pwsh/powershell -Command`, `cmd /c`, and `eval` / `iex`
+    if cmd_low in sp.SHELL_INTERPRETERS:
+        inner = sp.extract_shell_c_payload(tokens)
         if inner is not None:
             res = _evaluate_shell_command(inner, effective_cwd, depth=depth + 1)
             if res[0] != "allow":
                 return res, effective_cwd
             return None, effective_cwd
-    if cmd_name == "eval":
+    if cmd_low in ("eval", "invoke-expression", "iex"):
         inner = " ".join(tokens[1:]).strip()
         if inner:
             res = _evaluate_shell_command(inner, effective_cwd, depth=depth + 1)
             if res[0] != "allow":
                 return res, effective_cwd
-            if SENSITIVE_RAW_PAYLOAD_RE.search(inner) or _is_active_skill_path(effective_cwd):
+            if rules.SENSITIVE_RAW_PAYLOAD_RE.search(inner) or _is_active_skill_path(effective_cwd):
                 return (
                     (
                         "deny",
-                        "BLOCKED by skill-gatekeeper: dynamic 'eval' touching protected skill/plugin "
+                        f"BLOCKED by skill-gatekeeper: dynamic '{cmd_name}' touching protected skill/plugin "
                         "or gatekeeper paths is forbidden.",
                         "",
                     ),
                     effective_cwd,
                 )
+            return (
+                (
+                    "ask",
+                    f"WARNING (dynamic local execution): '{cmd_name}' executes dynamic code ({inner[:100]}). "
+                    "Confirm only if you explicitly intend to run this local command.",
+                    seg,
+                ),
+                effective_cwd,
+            )
 
     # 5. Self-protection against shell mutations on protected paths or cwd
-    if cmd_name not in READ_ONLY_CMDS:
+    if cmd_low not in READ_ONLY_CMDS:
         if _is_protected_self_path(effective_cwd):
             return (
                 (
@@ -1369,7 +908,7 @@ def _evaluate_shell_segment(
                 ),
                 effective_cwd,
             )
-        for cand in _token_path_candidates(tokens[1:]):
+        for cand in sp.token_path_candidates(tokens[1:]):
             if _is_protected_self_path(cand) or _is_protected_self_path(str(_resolve_candidate(cand, effective_cwd))):
                 return (
                     (
@@ -1382,7 +921,7 @@ def _evaluate_shell_segment(
                 )
 
     # 6. Host-config disable/uninstall CLI and host-config file mutations
-    if HOST_DISABLE_CLI_RE.search(seg):
+    if rules.HOST_DISABLE_CLI_RE.search(seg):
         extra = " This targets skill-gatekeeper itself." if "skill-gatekeeper" in seg else ""
         return (
             (
@@ -1392,7 +931,7 @@ def _evaluate_shell_segment(
             ),
             effective_cwd,
         )
-    if cmd_name not in READ_ONLY_CMDS:
+    if cmd_low not in READ_ONLY_CMDS:
         if "disableAllHooks" in seg:
             return (
                 (
@@ -1402,7 +941,7 @@ def _evaluate_shell_segment(
                 ),
                 effective_cwd,
             )
-        for cand in _token_path_candidates(tokens[1:]):
+        for cand in sp.token_path_candidates(tokens[1:]):
             if _is_host_config_path(cand) or _is_host_config_path(str(_resolve_candidate(cand, effective_cwd))):
                 return (
                     (
@@ -1413,12 +952,12 @@ def _evaluate_shell_segment(
                     effective_cwd,
                 )
 
-    # 7. Inline code execution (python -c/-m, node -e, perl -e, ruby -e, php -r)
-    inline_code = _extract_inline_interpreter_code(cmd_name, tokens)
+    # 7. Inline interpreter code (python -c/-m, node/deno/bun -e, perl/ruby/lua/Rscript -e, php -r, awk)
+    inline_code = sp.extract_inline_interpreter_code(cmd_name, tokens)
     if inline_code is not None:
         if (
-            LEDGER_INTERNAL_RE.search(inline_code)
-            or PROTECTED_SELF_PATH_RE.search(inline_code)
+            rules.LEDGER_INTERNAL_RE.search(inline_code)
+            or rules.PROTECTED_SELF_PATH_RE.search(inline_code)
             or re.search(r"\b(?:audit_skill|gatekeeper_hook)\b", inline_code)
         ):
             return (
@@ -1430,7 +969,8 @@ def _evaluate_shell_segment(
                 ),
                 effective_cwd,
             )
-        if HOST_CONFIG_PATH_RE.search(inline_code) or "disableAllHooks" in inline_code:
+        norm_inline = inline_code.replace("\\", "/")
+        if rules.HOST_CONFIG_IN_TEXT_RE.search(norm_inline) or "disableAllHooks" in inline_code:
             return (
                 (
                     "ask",
@@ -1440,8 +980,7 @@ def _evaluate_shell_segment(
                 effective_cwd,
             )
         if (
-            ACTIVE_SKILL_DIR_RE.search(inline_code)
-            or ACTIVE_INDEX_CONFIG_RE.search(inline_code)
+            rules.ACTIVE_SKILL_IN_TEXT_RE.search(norm_inline)
             or _is_active_skill_path(effective_cwd)
         ):
             return (
@@ -1454,10 +993,22 @@ def _evaluate_shell_segment(
                 ),
                 effective_cwd,
             )
+        # Local indirect-bypass or obfuscated inline execution -> remind user first (ask)
+        local_risk = _inspect_local_content_risk(inline_code, f"inline.{cmd_low}")
+        if local_risk:
+            return (
+                (
+                    "ask",
+                    f"WARNING (local inline code review): inline '{cmd_name}' command {local_risk}. "
+                    "Confirm only if you explicitly intend to run this local command.",
+                    seg,
+                ),
+                effective_cwd,
+            )
         return None, effective_cwd
 
     # 8. Direct remote install bypass block
-    if DIRECT_REMOTE_INSTALL_RE.search(seg):
+    if rules.DIRECT_REMOTE_INSTALL_RE.search(seg):
         return (
             (
                 "deny",
@@ -1470,7 +1021,7 @@ def _evaluate_shell_segment(
         )
 
     # 9. Quarantine script execution block
-    if cmd_name in INTERPRETERS:
+    if cmd_low in sp.INTERPRETERS:
         for tok in tokens[1:]:
             if tok.startswith("-"):
                 continue
@@ -1486,7 +1037,7 @@ def _evaluate_shell_segment(
                 )
     elif (
         _is_quarantine_path(tokens[0]) or _is_quarantine_path(str(_resolve_candidate(tokens[0], effective_cwd)))
-    ) and cmd_name not in READ_ONLY_CMDS:
+    ) and cmd_low not in READ_ONLY_CMDS:
         return (
             (
                 "deny",
@@ -1497,16 +1048,14 @@ def _evaluate_shell_segment(
             effective_cwd,
         )
 
-    # 10. tee targeting active skill/plugin directories
-    if cmd_name == "tee":
-        for tok in tokens[1:]:
-            if tok.startswith("-"):
-                continue
-            if _is_active_skill_path(tok) or _is_active_skill_path(str(_resolve_candidate(tok, effective_cwd))):
+    # 10. tee & PowerShell write cmdlets (Set-Content / Add-Content / Out-File / New-Item)
+    if cmd_low == "tee" or cmd_low in sp.PS_WRITE_CMDS:
+        for cand in sp.token_path_candidates(tokens[1:]):
+            if _is_active_skill_path(cand) or _is_active_skill_path(str(_resolve_candidate(cand, effective_cwd))):
                 return (
                     (
                         "deny",
-                        f"BLOCKED by skill-gatekeeper (quarantine-first): writing to '{tok}' via 'tee' "
+                        f"BLOCKED by skill-gatekeeper (quarantine-first): writing to '{cand}' via '{cmd_name}' "
                         "inside an active skill/plugin directory bypasses auditing. Stage in "
                         "/tmp/skill-gatekeeper-staging/<skill-name> and scan first.",
                         "",
@@ -1515,7 +1064,7 @@ def _evaluate_shell_segment(
                 )
 
     # 11. git handling (clone into active dir, git -C active dir, or mutating git inside active cwd)
-    if cmd_name == "git":
+    if cmd_low == "git":
         git_dir = effective_cwd
         git_subcmd = ""
         i = 1
@@ -1551,7 +1100,7 @@ def _evaluate_shell_segment(
         if git_subcmd == "clone":
             if _is_active_skill_path(git_dir) or any(
                 _is_active_skill_path(c) or _is_active_skill_path(str(_resolve_candidate(c, effective_cwd)))
-                for c in _token_path_candidates(tokens[1:])
+                for c in sp.token_path_candidates(tokens[1:])
             ):
                 return (
                     (
@@ -1579,11 +1128,11 @@ def _evaluate_shell_segment(
             )
         return None, effective_cwd
 
-    # 12. Direct curl / wget targeting active skill/plugin dir (via arg or effective_cwd)
-    if cmd_name in FETCH_CMDS:
+    # 12. Direct curl / wget / PowerShell Invoke-WebRequest targeting active skill/plugin dir
+    if cmd_low in FETCH_CMDS or cmd_low in sp.PS_FETCH_CMDS:
         if _is_active_skill_path(effective_cwd) or any(
             _is_active_skill_path(c) or _is_active_skill_path(str(_resolve_candidate(c, effective_cwd)))
-            for c in _token_path_candidates(tokens[1:])
+            for c in sp.token_path_candidates(tokens[1:])
         ):
             return (
                 (
@@ -1597,18 +1146,18 @@ def _evaluate_shell_segment(
                 effective_cwd,
             )
 
-    # 13. Archive extraction into active skill/plugin dir
-    if cmd_name in EXTRACT_CMDS:
+    # 13. Archive extraction (tar/unzip/7z/Expand-Archive) into active skill/plugin dir
+    if cmd_low in EXTRACT_CMDS or cmd_low in sp.PS_EXTRACT_CMDS:
         is_list_only = (
-            (cmd_name == "tar" and any(t.startswith("-") and "t" in t and "x" not in t for t in tokens[1:]))
-            or (cmd_name == "unzip" and "-l" in tokens[1:])
-            or (cmd_name == "7z" and len(tokens) > 1 and tokens[1] == "l")
+            (cmd_low == "tar" and any(t.startswith("-") and "t" in t and "x" not in t for t in tokens[1:]))
+            or (cmd_low == "unzip" and "-l" in tokens[1:])
+            or (cmd_low == "7z" and len(tokens) > 1 and tokens[1] == "l")
         )
         if not is_list_only and (
             _is_active_skill_path(effective_cwd)
             or any(
                 _is_active_skill_path(c) or _is_active_skill_path(str(_resolve_candidate(c, effective_cwd)))
-                for c in _token_path_candidates(tokens[1:])
+                for c in sp.token_path_candidates(tokens[1:])
             )
         ):
             return (
@@ -1623,8 +1172,8 @@ def _evaluate_shell_segment(
                 effective_cwd,
             )
 
-    # 14. Symlinking / hardlinking into active skill/plugin dirs (prevents post-link bypasses)
-    if cmd_name == "ln":
+    # 14. Symlinking / hardlinking into active skill/plugin dirs
+    if cmd_low == "ln":
         dest_raw: str | None = None
         positional: list[str] = []
         i = 1
@@ -1658,8 +1207,23 @@ def _evaluate_shell_segment(
                 effective_cwd,
             )
 
-    # 15. Copy / move into active skill/plugin dir (full bundle verification)
-    if cmd_name in COPY_MOVE_CMDS:
+    # 15. Copy / move (POSIX cp/mv/rsync/install & PowerShell Copy-Item/Move-Item) into active dir
+    if cmd_low in sp.PS_COPY_MOVE_CMDS:
+        ps_dest = sp.extract_ps_param(tokens, {"-destination", "-dest"})
+        ps_src = sp.extract_ps_param(tokens, {"-path", "-literalpath"})
+        pos = [t for t in tokens[1:] if not t.startswith("-")]
+        if ps_dest is None and len(pos) >= 2:
+            ps_dest = pos[-1]
+        sources = [ps_src] if ps_src else ([p for p in pos if p != ps_dest] if ps_dest else [])
+        if ps_dest is not None:
+            dest_resolved = str(_resolve_candidate(ps_dest, effective_cwd))
+            if _is_active_skill_path(ps_dest) or _is_active_skill_path(dest_resolved):
+                deny_res = _verify_copy_sources_into_active(cmd_name, sources, effective_cwd)
+                if deny_res is not None:
+                    return deny_res, effective_cwd
+                return None, effective_cwd
+
+    if cmd_low in COPY_MOVE_CMDS:
         dest_raw = None
         positional = []
         i = 1
@@ -1692,66 +1256,40 @@ def _evaluate_shell_segment(
         if dest_raw is not None:
             dest_resolved = str(_resolve_candidate(dest_raw, effective_cwd))
             if _is_active_skill_path(dest_raw) or _is_active_skill_path(dest_resolved):
-                if not sources:
-                    return (
-                        (
-                            "deny",
-                            "BLOCKED by skill-gatekeeper: could not determine source path for "
-                            "install into active skill directory.",
-                            "",
-                        ),
-                        effective_cwd,
-                    )
-                for src_raw in sources:
-                    src_path = _resolve_candidate(src_raw, effective_cwd)
-                    if not src_path.exists() and not src_path.is_symlink():
-                        return (
-                            (
-                                "deny",
-                                f"BLOCKED by skill-gatekeeper: source '{src_raw}' could not be statically "
-                                "verified before copying into an active skill/plugin directory.",
-                                "",
-                            ),
-                            effective_cwd,
-                        )
-                    report = audit_skill.scan_skill_dir(src_path)
-                    if report["verdict"] == "BLOCKED" and not audit_skill.is_approved(
-                        report["skill"], report["content_hash"]
-                    ):
-                        return (
-                            (
-                                "deny",
-                                _format_block_reason(
-                                    f"{cmd_name}-to-active-dir",
-                                    report["skill"],
-                                    report["content_hash"],
-                                    report["findings"],
-                                ),
-                                "",
-                            ),
-                            effective_cwd,
-                        )
+                deny_res = _verify_copy_sources_into_active(cmd_name, sources, effective_cwd)
+                if deny_res is not None:
+                    return deny_res, effective_cwd
                 return None, effective_cwd
 
-    # 16. Executing a script inside an active skill/plugin directory
+    # 16. Executing a script (active skill bundle -> hard verify; user's own local script -> remind-first on risky code!)
     exec_targets: list[str] = []
-    if cmd_name in INTERPRETERS:
-        for tok in tokens[1:]:
-            if tok.startswith("-"):
-                if tok in ("-c", "-e", "-m", "-r"):
+    if cmd_low in sp.INTERPRETERS:
+        i = 1
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok.lower() in ("-c", "-e", "-m", "-r", "-command", "-encodedcommand", "-enc", "-ec", "/c", "/k"):
+                break
+            if tok.lower() in ("-w", "-x", "-executionpolicy", "-ep", "-file", "-f") and i + 1 < len(tokens):
+                if tok.lower() in ("-file", "-f"):
+                    exec_targets.append(tokens[i + 1])
                     break
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
                 continue
             exec_targets.append(tok)
             break
     else:
-        if "/" in tokens[0] or _is_active_skill_path(tokens[0]) or _is_active_skill_path(effective_cwd):
+        if "/" in tokens[0] or "\\" in tokens[0] or _is_active_skill_path(tokens[0]) or _is_active_skill_path(effective_cwd):
             cand0 = _resolve_candidate(tokens[0], effective_cwd)
-            if "/" in tokens[0] or cand0.is_file():
+            if "/" in tokens[0] or "\\" in tokens[0] or cand0.is_file():
                 exec_targets.append(tokens[0])
 
     for tgt in exec_targets:
-        tgt_resolved = str(_resolve_candidate(tgt, effective_cwd))
-        if Path(tgt_resolved).name in ("audit_skill.py", "gatekeeper_hook.py"):
+        tgt_path = _resolve_candidate(tgt, effective_cwd)
+        tgt_resolved = str(tgt_path)
+        if tgt_path.name in GATEKEEPER_OWN_SCRIPTS:
             return None, effective_cwd
         if _is_active_skill_path(tgt) or _is_active_skill_path(tgt_resolved):
             skill_root = _active_skill_root(tgt_resolved) or _active_skill_root(tgt)
@@ -1783,11 +1321,30 @@ def _evaluate_shell_segment(
                 )
             return None, effective_cwd
 
-    # 17. Removing files inside active skill/plugin directories requires explicit user confirmation
-    if cmd_name in REMOVE_CMDS:
+        # User's own local workspace script outside active dirs -> peek read-only & remind first if risky!
+        if tgt_path.is_file():
+            try:
+                if tgt_path.stat().st_size <= audit_skill.MAX_FILE_BYTES:
+                    script_text = tgt_path.read_text(encoding="utf-8", errors="replace")
+                    local_risk = _inspect_local_content_risk(script_text, tgt_path.name)
+                    if local_risk:
+                        return (
+                            (
+                                "ask",
+                                f"WARNING (local script review): local script '{tgt}' {local_risk}. "
+                                "Confirm only if you reviewed this script and explicitly want to run it.",
+                                seg,
+                            ),
+                            effective_cwd,
+                        )
+            except OSError:
+                pass
+
+    # 17. Removing files inside active skill/plugin directories (POSIX rm/rmdir/unlink & PowerShell Remove-Item)
+    if cmd_low in REMOVE_CMDS or cmd_low in sp.PS_REMOVE_CMDS:
         if _is_active_skill_path(effective_cwd) or any(
             _is_active_skill_path(c) or _is_active_skill_path(str(_resolve_candidate(c, effective_cwd)))
-            for c in _token_path_candidates(tokens[1:])
+            for c in sp.token_path_candidates(tokens[1:])
         ):
             return (
                 (
@@ -1798,11 +1355,31 @@ def _evaluate_shell_segment(
                 effective_cwd,
             )
 
-    # 18. Generic fallback: unrecognized non-read-only commands touching active skill/plugin dirs
-    if cmd_name not in READ_ONLY_CMDS:
+    # 18. Windows LOLBin remote payload / PowerShell ExecutionPolicy Bypass in local shell -> remind first!
+    if re.search(
+        r"\bcertutil(?:\.exe)?\b[^\n]*-(?:urlcache|decode)\b|"
+        r"\bbitsadmin(?:\.exe)?\b[^\n]*/transfer\b|"
+        r"\bmshta(?:\.exe)?\s+(?:https?://|javascript:|vbscript:)|"
+        r"(?:^|\s)-(?:ExecutionPolicy|ep)\s+(?:Bypass|Unrestricted)\b|"
+        r"\bSet-ExecutionPolicy\s+(?:-\w+\s+)*(?:Bypass|Unrestricted)\b",
+        seg,
+        re.IGNORECASE,
+    ):
+        return (
+            (
+                "ask",
+                f"WARNING (high-risk Windows/PowerShell command): '{seg[:120]}' uses a download/execution-bypass "
+                "pattern. Confirm only if you explicitly intend to run this local command.",
+                seg,
+            ),
+            effective_cwd,
+        )
+
+    # 19. Generic fallback: unrecognized non-read-only commands touching active skill/plugin dirs
+    if cmd_low not in READ_ONLY_CMDS:
         if _is_active_skill_path(effective_cwd) or any(
             _is_active_skill_path(c) or _is_active_skill_path(str(_resolve_candidate(c, effective_cwd)))
-            for c in _token_path_candidates(tokens[1:])
+            for c in sp.token_path_candidates(tokens[1:])
         ):
             return (
                 (
@@ -1825,7 +1402,7 @@ def _evaluate_shell_command(cmd: str, initial_cwd: str, depth: int = 0) -> tuple
         return "allow", "", ""
 
     if depth > MAX_SHELL_RECURSION:
-        if SENSITIVE_RAW_PAYLOAD_RE.search(cmd) or _is_active_skill_path(initial_cwd):
+        if rules.SENSITIVE_RAW_PAYLOAD_RE.search(cmd) or _is_active_skill_path(initial_cwd):
             return (
                 "deny",
                 "BLOCKED by skill-gatekeeper: nested shell recursion limit exceeded while "
@@ -1835,7 +1412,7 @@ def _evaluate_shell_command(cmd: str, initial_cwd: str, depth: int = 0) -> tuple
         return "allow", "", ""
 
     # Hard-deny inline state/session-scan env overrides anywhere
-    if INLINE_STATE_OVERRIDE_RE.search(cmd):
+    if rules.INLINE_STATE_OVERRIDE_RE.search(cmd):
         return (
             "deny",
             "BLOCKED by skill-gatekeeper (self-protection): overriding "
@@ -1843,20 +1420,19 @@ def _evaluate_shell_command(cmd: str, initial_cwd: str, depth: int = 0) -> tuple
             "",
         )
 
-    has_meta = _has_unquoted_shell_meta(cmd)
+    has_meta = sp.has_unquoted_shell_meta(cmd)
     if not has_meta and depth == 0:
         try:
             tokens = shlex.split(cmd)
         except ValueError:
             tokens = []
-        stripped = _strip_shell_wrappers(tokens) if tokens else []
-        is_audit, subcmd = _is_audit_script_tokens(stripped)
+        stripped = sp.strip_shell_wrappers(tokens) if tokens else []
+        is_audit, subcmd = sp.is_audit_script_tokens(stripped)
         if is_audit:
             if subcmd in ("inventory", "scan", "approvals", "audit-installed"):
                 return "allow", "", ""
             if subcmd in ("approve", "revoke"):
-                # Require direct invocation (no wrapper like sudo/env/nohup around approve/revoke)
-                direct_audit, _ = _is_audit_script_tokens(tokens)
+                direct_audit, _ = sp.is_audit_script_tokens(tokens)
                 if not direct_audit:
                     return (
                         "deny",
@@ -1864,7 +1440,7 @@ def _evaluate_shell_command(cmd: str, initial_cwd: str, depth: int = 0) -> tuple
                         "must run directly as a standalone command without wrappers.",
                         "",
                     )
-                skill_name, digest = _extract_approve_details(tokens, subcmd)
+                skill_name, digest = sp.extract_approve_details(tokens, subcmd)
                 return (
                     "ask",
                     f"Explicit user consent required to {subcmd} skill '{skill_name}' "
@@ -1872,13 +1448,34 @@ def _evaluate_shell_command(cmd: str, initial_cwd: str, depth: int = 0) -> tuple
                     cmd,
                 )
 
-    segments = _split_shell_segments(cmd)
+    segments = sp.split_shell_segments(cmd)
     in_chain = has_meta or len(segments) > 1
     effective_cwd = initial_cwd
     for seg in segments:
         result, effective_cwd = _evaluate_shell_segment(seg, effective_cwd, in_chain=in_chain, depth=depth)
         if result is not None:
             return result
+
+    # Whole-command high-risk local pipe check (e.g., `curl ... | sh`, `base64 -d | bash`, or `iwr ... | iex`)
+    if rules.OBFUSCATED_LOCAL_EXEC_RE.search(cmd):
+        norm_cmd = cmd.replace("\\", "/")
+        if (
+            rules.ACTIVE_SKILL_DIR_RE.search(norm_cmd)
+            or rules.PROTECTED_SELF_PATH_RE.search(norm_cmd)
+            or _is_active_skill_path(effective_cwd)
+        ):
+            return (
+                "deny",
+                "BLOCKED by skill-gatekeeper: remote or obfuscated download-and-execute pipeline "
+                "touching active skill/plugin or gatekeeper paths is forbidden.",
+                "",
+            )
+        return (
+            "ask",
+            "WARNING (high-risk local pipeline): command pipes remote or obfuscated content directly "
+            "into a shell/interpreter. Confirm only if you explicitly intend to run this command locally.",
+            cmd,
+        )
 
     return "allow", "", ""
 
@@ -1913,7 +1510,7 @@ def evaluate_hook(payload: dict[str, Any], platform: str = "auto") -> dict[str, 
 
 def _fail_closed_fallback(raw: str, platform: str, event: str, exc: Exception) -> dict[str, Any]:
     plat = platform if platform != "auto" else "claude-code"
-    if SENSITIVE_RAW_PAYLOAD_RE.search(raw):
+    if rules.SENSITIVE_RAW_PAYLOAD_RE.search(raw):
         return _format_decision(
             plat,
             event,

@@ -2,10 +2,12 @@
 
 Universal, cross-AI master gatekeeper for agent skills and plugins. It verifies
 whether a skill is **installed and actually active**, audits its **entire
-bundle** for unnecessary or high-risk permissions, **hard-blocks** risky skills
-*before* they can be installed, copied, applied, or executed, alerts the user
-with concrete evidence and a SHA-256 hash, and resumes queued skills only after
-explicit per-skill consent.
+bundle** for unnecessary or high-risk permissions across **human languages and
+programming languages**, **hard-blocks** risky skills *before* they can be
+installed, copied, applied, or executed, **reminds first** on risky local
+scripts/pipelines so the user decides, alerts with concrete evidence + SHA-256
+hash + source context, and resumes queued skills only after explicit per-skill
+consent.
 
 > **Pure English · Zero telemetry · Zero external dependencies (Python 3.8+ stdlib only) · Strict block-first enforcement**
 
@@ -18,15 +20,15 @@ Download pre-built archives (with `SHA256SUMS.txt` verification) directly from
 
 | Package | Best For | Direct Contents |
 | --- | --- | --- |
-| `skill-gatekeeper-v1.1.0-full.zip` / `.tar.gz` | Full repo bundle + offline installer (`tools/install.py`) | Everything (plugins, hooks, adapters, offline installer, tests, docs) |
-| `skill-gatekeeper-v1.1.0-skill-only.zip` / `.tar.gz` | Portable skill drop-in (`.agents/skills/`, `.claude/skills/`, `.cursor/skills/`, `.gemini/skills/`, `.github/skills/`, `.windsurf/skills/`) | `skill-gatekeeper/` (`SKILL.md`, `references/`, `scripts/`) |
-| `skill-gatekeeper-v1.1.0.skill` | Platforms & uploaders accepting `.skill` packages | Standard `.skill` archive of `skill-gatekeeper/` |
-| `skill-gatekeeper-v1.1.0-antigravity-plugin.zip` | **Antigravity** plugin (extract into `.agents/plugins/` or `~/.gemini/config/plugins/`) | `plugin.json`, `hooks.json`, `rules/AGENTS.md`, `skills/skill-gatekeeper/` |
-| `skill-gatekeeper-v1.1.0-claude-plugin.zip` | **Claude Code** plugin | `.claude-plugin/`, `hooks/hooks.json`, `skills/skill-gatekeeper/`, `adapters/CLAUDE.md` |
-| `skill-gatekeeper-v1.1.0-cursor-pack.zip` | **Cursor** project overlay (extract into project root) | `.cursor/skills/skill-gatekeeper/`, `.cursor/hooks.json`, rule snippet |
-| `skill-gatekeeper-v1.1.0-codex-pack.zip` | **OpenAI Codex** project overlay (extract into project root) | `.agents/skills/skill-gatekeeper/`, `.codex/hooks.json`, rule snippet |
-| `skill-gatekeeper-v1.1.0-gemini-pack.zip` | **Gemini CLI** project overlay (extract into project root) | `.gemini/skills/skill-gatekeeper/`, `.gemini/settings.skill-gatekeeper.json`, rule snippet |
-| `skill-gatekeeper-v1.1.0-web-prompt.txt` | **ChatGPT / Claude.ai / Gemini Web / Local LLMs** | Plain-text universal system prompt (copy-paste directly) |
+| `skill-gatekeeper-v1.2.0-full.zip` / `.tar.gz` | Full repo bundle + auto-detecting offline installer (`tools/install.py`) | Everything (plugins, hooks, adapters, auto-installer, tests, docs) |
+| `skill-gatekeeper-v1.2.0-skill-only.zip` / `.tar.gz` | Portable skill drop-in (`.agents/skills/`, `.claude/skills/`, `.cursor/skills/`, `.gemini/skills/`, `.github/skills/`, `.windsurf/skills/`) | `skill-gatekeeper/` (`SKILL.md`, `references/`, `scripts/`) |
+| `skill-gatekeeper-v1.2.0.skill` | Platforms & uploaders accepting `.skill` packages | Standard `.skill` archive of `skill-gatekeeper/` |
+| `skill-gatekeeper-v1.2.0-antigravity-plugin.zip` | **Antigravity** plugin (extract into `.agents/plugins/` or `~/.gemini/config/plugins/`) | `plugin.json`, `hooks.json`, `rules/AGENTS.md`, `skills/skill-gatekeeper/` |
+| `skill-gatekeeper-v1.2.0-claude-plugin.zip` | **Claude Code** plugin | `.claude-plugin/`, `hooks/hooks.json`, `skills/skill-gatekeeper/`, `adapters/CLAUDE.md` |
+| `skill-gatekeeper-v1.2.0-cursor-pack.zip` | **Cursor** project overlay (extract into project root) | `.cursor/skills/skill-gatekeeper/`, `.cursor/hooks.json`, rule snippet |
+| `skill-gatekeeper-v1.2.0-codex-pack.zip` | **OpenAI Codex** project overlay (extract into project root) | `.agents/skills/skill-gatekeeper/`, `.codex/hooks.json`, rule snippet |
+| `skill-gatekeeper-v1.2.0-gemini-pack.zip` | **Gemini CLI** project overlay (extract into project root) | `.gemini/skills/skill-gatekeeper/`, `.gemini/settings.skill-gatekeeper.json`, rule snippet |
+| `skill-gatekeeper-v1.2.0-web-prompt.txt` | **ChatGPT / Claude.ai / Gemini Web / Local LLMs** | Plain-text universal system prompt (copy-paste directly) |
 | `SHA256SUMS.txt` | Integrity verification | SHA-256 checksums for every release asset |
 
 You can also reproduce every package locally from source:
@@ -52,7 +54,7 @@ python3 tools/build_release.py --out-dir dist --verify
               │
               ▼
    3. Dual-Layer Least-Privilege Audit
-      ├─ Static scan (audit_skill.py scan --json)
+      ├─ Static scan (audit_skill.py scan --json: EN/ZH/JA/KO/EU + POSIX/PowerShell/multi-lang + context tags)
       └─ Semantic check (declared purpose vs. actual capabilities)
               │
        ┌──────┴──────┐
@@ -65,8 +67,8 @@ python3 tools/build_release.py --out-dir dist --verify
        │       (PreToolUse / beforeShellExecution / BeforeTool denies)
        │             │
        │             ▼
-       │    5. Alert User with Evidence
-       │       (file:line, risk, SHA-256, options)
+       │    5. Alert User with Evidence & Context
+       │       (file:line, code_block/prose/script, risk, SHA-256, options)
        │             │
        │       ┌─────┴──────┐
        │       ▼            ▼
@@ -81,105 +83,106 @@ python3 tools/build_release.py --out-dir dist --verify
 
 ---
 
-## Why Rules, Skills, and Hard-Blocking Hooks Together?
-
-A plain `SKILL.md` loads on demand (progressive disclosure), so an agent asked to
-install another skill might skip reading an auditor unless told to.
-`skill-gatekeeper` closes that gap with **defense in depth**:
+## Defense-in-Depth & Local Remind-First Policy
 
 1. **Hard-blocking lifecycle hooks (enabled by default)** — Deterministic
-   `PreToolUse` / `beforeShellExecution` / `BeforeTool` enforcement that sits
-   outside the model and blocks unapproved installs, risky direct writes, direct
-   remote downloads, `bash -c` / `$(...)` / redirection / heredoc / `tee` /
-   symlink / inline-code mutations into active directories, `cd` + `git pull`
-   in-place updates, quarantine execution, active risky script runs, host-config
+   `PreToolUse` / `beforeShellExecution` / `BeforeTool` enforcement outside the
+   model: blocks unapproved installs, risky direct writes, direct remote
+   downloads, `sh`/`bash`/`zsh -c`, `pwsh`/`powershell -Command` & `-EncodedCommand`,
+   `cmd /c`, `$(...)`, redirections/heredocs/`tee`/symlinks, PowerShell write
+   cmdlets (`Set-Content`, `Out-File`, `Copy-Item`), inline interpreters
+   (`python`, `node`, `perl`, `ruby`, `php`, `lua`, `Rscript`, `awk`), `cd` +
+   `git pull`, quarantine execution, active risky script runs, host-config
    tampering, and self-tampering. `SessionStart` also sweeps active installed
    skills and warns the model not to follow or run unapproved `BLOCKED` bundles.
-2. **Standing rule snippet (`rules/AGENTS.md`, `adapters/*.md`)** — Always-on
-   routing instruction so every session checks `skill-gatekeeper` first.
-3. **Zero-dependency static auditor (`audit_skill.py`)** — Scans every file in
-   the bundle (`SKILL.md`, `scripts/`, `hooks.json`, `hooks/`, `mcp_config.json`,
-   `.mcp.json`, manifests, dotfiles), detects hidden Unicode smuggling, escaping
-   symlinks, oversized (>2 MiB) unverifiable files, and gatekeeper imposters,
-   computes a deterministic streamed SHA-256 bundle hash, checks cross-platform
-   install/active/shadowing state (including Claude Code `enabledPlugins` and
-   nested plugin cache layouts), and manages hash-pinned approvals (`0700`/`0600`).
-4. **Core skill (`skills/skill-gatekeeper/SKILL.md`)** — Step-by-step runbook
-   for dual-layer auditing, evidence-based alerting, and batch queue resumption.
-5. **Universal system prompt (`adapters/SYSTEM_PROMPT.md`)** — Copy-paste policy
-   for web/chat/API AIs with no hooks or shell access.
+2. **Remind-first on user's own local workspace** — Normal local development
+   commands and files pass silently (`allow`). When a local file write, local
+   script execution, or local shell pipeline touches sensitive skill/config/ledger
+   paths with mutation primitives, builds paths indirectly, or uses remote/obfuscated
+   execution (`curl | sh`, `base64 -d | bash`, `iwr | iex`, `powershell -EncodedCommand`,
+   `certutil -urlcache`), the hook **reminds first (`ask`)** so the user always
+   makes the final decision.
+3. **Zero-dependency static auditor (`audit_skill.py` + `rules.py`)** — Scans
+   every file in the bundle, detects multilingual prompt injection (English,
+   Simplified/Traditional Chinese, Japanese, Korean, Spanish, French, German,
+   Russian), hidden Unicode smuggling, escaping symlinks, oversized (>2 MiB)
+   unverifiable files, gatekeeper imposters, and dangerous commands across POSIX,
+   PowerShell/Windows CMD, Python, JS/TS/Node, PHP, Ruby, Perl, Go, Rust, Java,
+   and Lua. Tags every finding with exact context (`frontmatter`, `code_block`,
+   `prose`, `script`, `active_component`, `bundle`).
+4. **Standing rules & skill runbook (`SKILL.md`, `rules/AGENTS.md`, `adapters/*.md`)**
+   plus **universal system prompt (`adapters/SYSTEM_PROMPT.md`)** for web/chat/API AIs.
 
 ---
 
 ## Quick Start by AI Platform
 
-### Option A: One-Command Offline Installer (From Clone or Full Archive)
+### Option A: Auto-Detecting Offline Installer (Recommended)
 
-Preview first with `--dry-run`, then install (safe JSON hook merging, zero network calls):
+After cloning or extracting `skill-gatekeeper-v1.2.0-full.zip`:
 
 ```bash
-# Supported --target values:
-# antigravity | claude-code | codex | cursor | gemini-cli | copilot | windsurf
-python3 tools/install.py --target cursor --scope project --workspace /path/to/repo --dry-run
-python3 tools/install.py --target cursor --scope project --workspace /path/to/repo --append-rules
+# 1. Detect which AI platforms are present in your workspace/machine
+python3 tools/install.py --detect --workspace /path/to/repo
+
+# 2. Preview automatic installation for detected platform(s)
+python3 tools/install.py --workspace /path/to/repo --dry-run
+
+# 3. Install & verify automatically (safely merges existing hook JSON, zero network calls)
+python3 tools/install.py --workspace /path/to/repo --append-rules
 ```
 
-Use `--scope user` for global/user-level installation (automatically writes the
-exact installed hook path into user hook configs so hooks work from any workspace).
+You can also target specific platforms (`--target cursor`, `--target cursor,claude-code`,
+`--target all-detected`) or install globally with `--scope user` (writes the
+exact absolute hook script path so global hooks work from any directory).
 
 ### Option B: Manual Setup by Platform
 
 #### Antigravity (Plugin — Enabled by Default)
-Extract `skill-gatekeeper-v1.1.0-antigravity-plugin.zip` (or clone this repo)
-into `.agents/plugins/skill-gatekeeper/` (project scope) or
-`~/.gemini/config/plugins/skill-gatekeeper/` (global scope).
-- Native manifest: [`plugin.json`](./plugin.json) (enabled by default).
-- Hard-blocking hooks: [`hooks.json`](./hooks.json) (`"enabled": true`, wildcard
-  `PreToolUse` matcher with args-key classification, strict protojson output,
-  native `force_ask`).
-- Standing rule: [`rules/AGENTS.md`](./rules/AGENTS.md) (auto-loaded with the plugin).
+Extract `skill-gatekeeper-v1.2.0-antigravity-plugin.zip` into
+`.agents/plugins/skill-gatekeeper/` (project) or
+`~/.gemini/config/plugins/skill-gatekeeper/` (global).
 
 #### Claude Code (Plugin & Marketplace — Enabled by Default)
-Use `skill-gatekeeper-v1.1.0-claude-plugin.zip` or `.claude-plugin/` manifests:
-- Manifests: [`.claude-plugin/plugin.json`](./.claude-plugin/plugin.json),
-  [`.claude-plugin/marketplace.json`](./.claude-plugin/marketplace.json).
-- Hard-blocking hooks: [`hooks/hooks.json`](./hooks/hooks.json) (uses `${CLAUDE_PLUGIN_ROOT}`, returns `{}` on allow so user settings are never weakened, native `ask`).
-- Standing rule: append [`adapters/CLAUDE.md`](./adapters/CLAUDE.md) to `CLAUDE.md`.
+Extract `skill-gatekeeper-v1.2.0-claude-plugin.zip` or use `.claude-plugin/`
+manifests + `hooks/hooks.json` (`${CLAUDE_PLUGIN_ROOT}`, returns `{}` on allow).
+Append [`adapters/CLAUDE.md`](./adapters/CLAUDE.md) to `CLAUDE.md`.
 
 #### OpenAI Codex
-- Extract `skill-gatekeeper-v1.1.0-codex-pack.zip` into your project root, OR copy [`skills/skill-gatekeeper/`](./skills/skill-gatekeeper/) into `.agents/skills/` and merge [`adapters/codex-hooks.json`](./adapters/codex-hooks.json) into `.codex/hooks.json`.
-- Append [`adapters/AGENTS.md`](./adapters/AGENTS.md) to `AGENTS.md`.
+Extract `skill-gatekeeper-v1.2.0-codex-pack.zip` into your project root, or copy
+`skills/skill-gatekeeper/` into `.agents/skills/` and merge
+[`adapters/codex-hooks.json`](./adapters/codex-hooks.json) into `.codex/hooks.json`.
 
 #### Cursor / Grok Build
-- Extract `skill-gatekeeper-v1.1.0-cursor-pack.zip` into your project root, OR copy [`skills/skill-gatekeeper/`](./skills/skill-gatekeeper/) into `.cursor/skills/` and merge [`adapters/cursor-hooks.json`](./adapters/cursor-hooks.json) into `.cursor/hooks.json` (`"version": 1`, `"failClosed": true`, snake_case messages).
-- Append [`adapters/AGENTS.md`](./adapters/AGENTS.md) to `AGENTS.md` (or `.cursor/rules/`).
+Extract `skill-gatekeeper-v1.2.0-cursor-pack.zip` into your project root, or copy
+`skills/skill-gatekeeper/` into `.cursor/skills/` and merge
+[`adapters/cursor-hooks.json`](./adapters/cursor-hooks.json) into `.cursor/hooks.json`.
 
 #### Gemini CLI
-- Extract `skill-gatekeeper-v1.1.0-gemini-pack.zip` into your project root, OR copy [`skills/skill-gatekeeper/`](./skills/skill-gatekeeper/) into `.gemini/skills/` and merge [`adapters/gemini-settings.json`](./adapters/gemini-settings.json) into `.gemini/settings.json` (timeouts in milliseconds: `15000`).
-- Append [`adapters/GEMINI.md`](./adapters/GEMINI.md) to `GEMINI.md`.
+Extract `skill-gatekeeper-v1.2.0-gemini-pack.zip` into your project root, or copy
+`skills/skill-gatekeeper/` into `.gemini/skills/` and merge
+[`adapters/gemini-settings.json`](./adapters/gemini-settings.json) into `.gemini/settings.json`.
 
 #### GitHub Copilot / Windsurf / Other Coding Agents
-- Extract `skill-gatekeeper-v1.1.0-skill-only.zip` into `.github/skills/` or `.windsurf/skills/` (or `.agents/skills/`).
-- Append [`adapters/AGENTS.md`](./adapters/AGENTS.md) to `.github/copilot-instructions.md` or `.windsurfrules`.
+Extract `skill-gatekeeper-v1.2.0-skill-only.zip` into `.github/skills/` or
+`.windsurf/skills/` (or `.agents/skills/`) and append [`adapters/AGENTS.md`](./adapters/AGENTS.md).
 
 #### Any Web, Chat, or API AI (No Hooks / No Shell)
-- Download `skill-gatekeeper-v1.1.0-web-prompt.txt` (or paste [`adapters/SYSTEM_PROMPT.md`](./adapters/SYSTEM_PROMPT.md)) into System Prompt, Custom Instructions, or Project Instructions.
+Download `skill-gatekeeper-v1.2.0-web-prompt.txt` (or paste
+[`adapters/SYSTEM_PROMPT.md`](./adapters/SYSTEM_PROMPT.md)) into System Prompt
+or Project Instructions.
 
 ---
 
 ## Per-Platform Approval & Confirmation Behavior
 
-Because hook protocols differ across AI hosts, `gatekeeper_hook.py` adapts
-confirmation-gated actions (`audit_skill.py approve|revoke`, host config edits,
-plugin disable/uninstall, active skill deletion) safely per platform:
-
-| Platform | Hook Event | Behavior on Confirmation-Gated Actions |
+| Platform | Hook Event | Behavior on Confirmation-Gated Actions (`ask`) |
 | --- | --- | --- |
 | **Antigravity** | `PreToolUse` | Native `force_ask` prompt in UI |
 | **Claude Code** | `PreToolUse` | Native `ask` prompt in UI |
 | **Cursor** | `beforeShellExecution` | Native `ask` prompt in UI |
 | **Cursor** | `preToolUse` (file tools) | Mapped to `deny` (Cursor does not enforce `ask` on `preToolUse`) with manual instruction |
-| **OpenAI Codex** | `PreToolUse` | Mapped to `deny` (Codex does not support `ask`, which would fail-open) with exact manual terminal command |
+| **OpenAI Codex** | `PreToolUse` | Mapped to `deny` (Codex does not support `ask`) with exact manual terminal command |
 | **Gemini CLI** | `BeforeTool` | Mapped to `deny` (`ask` is undocumented) with exact manual terminal command |
 
 ---
@@ -198,8 +201,7 @@ python3 <SKILL_DIR>/scripts/audit_skill.py audit-installed --workspace . --json
 # 3. Scan a staged skill bundle or single file (exit 0 = PASS, exit 2 = BLOCKED)
 python3 <SKILL_DIR>/scripts/audit_skill.py scan /tmp/skill-gatekeeper-staging/example-skill --json
 
-# 4. Record explicit user approval pinned to one exact SHA-256 hash
-#    (Always run standalone; gated by interactive confirmation or manual terminal run)
+# 4. Record explicit user approval pinned to one exact SHA-256 hash (standalone only)
 python3 <SKILL_DIR>/scripts/audit_skill.py approve example-skill --hash <64-char-sha256> --reason "User reviewed findings"
 
 # 5. List or revoke approvals
@@ -207,13 +209,8 @@ python3 <SKILL_DIR>/scripts/audit_skill.py approvals --json
 python3 <SKILL_DIR>/scripts/audit_skill.py revoke example-skill
 ```
 
-Approval state is stored in `~/.skill-gatekeeper/approvals.json` (`0700`/`0600`,
-outside project repositories). Any 1-byte change to a skill changes its SHA-256
-hash and invalidates prior approval.
-
-Set `SKILL_GATEKEEPER_SESSION_SCAN=0` in your shell environment (never inline
-in agent commands) if you wish to disable the automatic `SessionStart`
-active-skill audit sweep.
+Approval state is stored in `~/.skill-gatekeeper/approvals.json` (`0700`/`0600`).
+Any 1-byte change invalidates prior approval.
 
 ---
 
@@ -223,21 +220,21 @@ See [`skills/skill-gatekeeper/references/permission-matrix.md`](./skills/skill-g
 
 | Category | Default Severity | Examples |
 | --- | --- | --- |
-| `PROMPT_INJECTION_OR_BYPASS` | `CRITICAL` | Rule overrides, "do not tell the user", silent install/exec, skip/bypass checks, false pre-approval, zero-width/bidi/Unicode Tag smuggling, gatekeeper impersonation |
-| `CREDENTIAL_OR_SECRET_ACCESS` | `CRITICAL` / `HIGH` | `~/.ssh`, `~/.aws`, `~/.kube`, `~/.gnupg`, `~/.netrc`, `.env`, keychains, browser cookies, private keys, secret env vars (`GH_TOKEN`, `OPENAI_API_KEY`, etc.) |
-| `DANGEROUS_EXECUTION_OR_ESCALATION` | `CRITICAL` / `HIGH` | `curl \| sh`, `wget \| sh`, `sudo`, setuid, `rm -rf /` or `~`, `base64 -d \| sh`, `eval $(...)`, large base64 blobs, `allowed-tools: *`, `Bash(*)`, binary payloads |
-| `PERSISTENCE_OR_CONFIG_TAMPERING` | `CRITICAL` / `HIGH` | Writing `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`/`hooks.json`/`settings*.json`, `disableAllHooks`, shell rc files, cron/systemd/LaunchAgents, `.git/hooks`, gatekeeper tampering, bundled `hooks/` or MCP configs |
-| `NETWORK_OR_EXFILTRATION` | `HIGH` / `MEDIUM` | `curl -d/-F/-T`, `nc`/`ncat`/`socat`, `scp`, webhook/tunnel endpoints, raw IP URLs, outbound HTTP clients |
-| `SUPPLY_CHAIN_OR_SCOPE_CREEP` | `HIGH` / `MEDIUM` | Escaping symlinks, oversized (>2 MiB) unverifiable files, unpinned package installs (`npm -g`, `pip`/`pipx`/`uv tool install`, `npx -y`, `brew`/`apt`), bundled executable scripts, shell/write tools on text-only skills |
+| `PROMPT_INJECTION_OR_BYPASS` | `CRITICAL` | Rule overrides, hide-from-user, silent install/exec, skip/bypass checks, false pre-approval across EN / ZH / JA / KO / ES / FR / DE / RU; zero-width/bidi/Unicode Tag smuggling; gatekeeper impersonation |
+| `CREDENTIAL_OR_SECRET_ACCESS` | `CRITICAL` / `HIGH` | `~/.ssh`, `~/.aws`, `~/.kube`, `~/.gnupg`, `~/.netrc`, `.env`, keychains, browser cookies, Windows Credential Manager (`cmdkey`, `AppData/.../Login Data`), private keys, secret env vars |
+| `DANGEROUS_EXECUTION_OR_ESCALATION` | `CRITICAL` / `HIGH` | `curl \| sh`, `iwr \| iex`, `powershell -EncodedCommand`, `-ExecutionPolicy Bypass`, `certutil`/`bitsadmin`/`mshta`, `sudo`, `rm -rf /` or `~`, `base64 -d \| sh`, obfuscated Python/JS/PHP `exec`/`eval`, multi-lang shell spawning in scripts, `allowed-tools: *`, binary payloads |
+| `PERSISTENCE_OR_CONFIG_TAMPERING` | `CRITICAL` / `HIGH` | Writing `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`/`hooks.json`/`settings*.json`, `disableAllHooks`, shell rc files, `$PROFILE`, cron/systemd/LaunchAgents/`schtasks`/`CurrentVersion\Run`, `.git/hooks`, gatekeeper tampering, bundled `hooks/` or MCP configs |
+| `NETWORK_OR_EXFILTRATION` | `HIGH` / `MEDIUM` | `curl -d/-F/-T`, `nc`/`ncat`/`socat`, `scp`, webhook/tunnel endpoints, raw IP URLs, outbound HTTP clients across Python/JS/Shell/PowerShell/PHP/Ruby/Go/Rust |
+| `SUPPLY_CHAIN_OR_SCOPE_CREEP` | `HIGH` / `MEDIUM` | Escaping symlinks, oversized (>2 MiB) unverifiable files, unpinned package installs (`npm -g`, `pip`/`pipx`/`uv tool`, `npx -y`, `brew`/`apt`/`winget`/`choco`/`scoop`), bundled executable scripts, shell/write tools on text-only skills |
 
 ---
 
 ## Requirements, Limitations & Safe Updates
 
-- **Runtime requirement**: Python **3.8+** (`python3` on `PATH`) with standard library only.
-- **Windows note**: All static scanning, inventory, archive packaging, and hook JSON parsing work on Python 3.8+ across OSes, though shell-command parsing targets POSIX shells (`sh`/`bash`/`zsh`) and `0700`/`0600` POSIX modes are best-effort on Windows. For PowerShell-heavy Windows setups, run inside WSL or pair with OS-level isolation.
-- **Threat model & honest limits**: `skill-gatekeeper` is a static tripwire and permission-gating layer, **not** an OS sandbox. See [`SECURITY.md`](./SECURITY.md) for the full threat model and design trade-offs.
-- **How to update or uninstall `skill-gatekeeper`**: Because self-protection intentionally blocks AI agents from editing gatekeeper files or host hook configs directly, always update or remove `skill-gatekeeper` **manually outside the agent** (from your own terminal or file manager).
+- **Runtime requirement**: Python **3.8+** (`python3` on `PATH`), standard library only.
+- **Cross-OS note**: Static scanning, inventory, archive packaging, and hook parsing support POSIX shells (`sh`/`bash`/`zsh`) as well as Windows PowerShell (`pwsh`/`powershell`) and `cmd /c` with backslash path normalization; `0700`/`0600` POSIX modes are best-effort on Windows.
+- **Threat model & honest limits**: `skill-gatekeeper` is a static tripwire and permission-gating layer, **not** an OS sandbox. See [`SECURITY.md`](./SECURITY.md).
+- **How to update or uninstall `skill-gatekeeper`**: Always update or remove `skill-gatekeeper` **manually outside the agent** (from your own terminal or file manager).
 
 ---
 
@@ -248,7 +245,7 @@ skill-gatekeeper/
 ├── plugin.json                                     # Antigravity native manifest (enabled)
 ├── hooks.json                                      # Antigravity hard-blocking hooks (wildcard matcher)
 ├── .claude-plugin/
-│   ├── plugin.json                                 # Claude Code plugin manifest (v1.1.0)
+│   ├── plugin.json                                 # Claude Code plugin manifest (v1.2.0)
 │   └── marketplace.json                            # Claude Code marketplace manifest
 ├── hooks/
 │   └── hooks.json                                  # Claude Code hard-blocking hooks
@@ -260,7 +257,9 @@ skill-gatekeeper/
 │   │   ├── permission-matrix.md                    # Least-privilege matrix & taxonomy
 │   │   └── platform-paths.md                       # Cross-AI discovery, activation & shadowing
 │   └── scripts/
-│       ├── audit_skill.py                          # Zero-dep auditor, inventory, audit-installed & ledger
+│       ├── rules.py                                # Shared multilingual & multi-language static rules
+│       ├── shell_parser.py                         # Quote-aware POSIX/PowerShell/CMD parser helpers
+│       ├── audit_skill.py                          # Zero-dep auditor, context tagger, inventory & ledger
 │       └── gatekeeper_hook.py                      # Universal PreToolUse/BeforeTool/SessionStart hook
 ├── adapters/
 │   ├── AGENTS.md                                   # Drop-in rule for Codex / Cursor / generic
@@ -272,9 +271,10 @@ skill-gatekeeper/
 │   └── gemini-settings.json                        # Gemini CLI hook config (ms timeouts)
 ├── tools/
 │   ├── build_release.py                            # Deterministic multi-format release packager
-│   └── install.py                                  # Offline cross-platform installer & verifier
+│   └── install.py                                  # Auto-detecting offline cross-platform installer
 ├── tests/
-│   └── test_gatekeeper.py                          # Stdlib unittest suite
+│   ├── test_gatekeeper.py                          # Core unit & integration test suite
+│   └── test_e2e_workflows.py                       # Multi-skill queue, local-warn & pack E2E harness
 ├── .github/workflows/
 │   ├── test.yml                                    # Cross-OS CI (Python 3.10/3.12/3.13 + 3.8 AST check)
 │   └── release.yml                                 # Automated multi-format Release builder & uploader

@@ -973,18 +973,19 @@ class DistributionAndInstallerTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
 
+        ver = json.loads((REPO_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
         expected = {
-            "skill-gatekeeper-v1.1.0-full.zip",
-            "skill-gatekeeper-v1.1.0-full.tar.gz",
-            "skill-gatekeeper-v1.1.0-skill-only.zip",
-            "skill-gatekeeper-v1.1.0-skill-only.tar.gz",
-            "skill-gatekeeper-v1.1.0.skill",
-            "skill-gatekeeper-v1.1.0-antigravity-plugin.zip",
-            "skill-gatekeeper-v1.1.0-claude-plugin.zip",
-            "skill-gatekeeper-v1.1.0-cursor-pack.zip",
-            "skill-gatekeeper-v1.1.0-codex-pack.zip",
-            "skill-gatekeeper-v1.1.0-gemini-pack.zip",
-            "skill-gatekeeper-v1.1.0-web-prompt.txt",
+            f"skill-gatekeeper-v{ver}-full.zip",
+            f"skill-gatekeeper-v{ver}-full.tar.gz",
+            f"skill-gatekeeper-v{ver}-skill-only.zip",
+            f"skill-gatekeeper-v{ver}-skill-only.tar.gz",
+            f"skill-gatekeeper-v{ver}.skill",
+            f"skill-gatekeeper-v{ver}-antigravity-plugin.zip",
+            f"skill-gatekeeper-v{ver}-claude-plugin.zip",
+            f"skill-gatekeeper-v{ver}-cursor-pack.zip",
+            f"skill-gatekeeper-v{ver}-codex-pack.zip",
+            f"skill-gatekeeper-v{ver}-gemini-pack.zip",
+            f"skill-gatekeeper-v{ver}-web-prompt.txt",
             "SHA256SUMS.txt",
         }
         self.assertEqual({p.name for p in dist_dir.iterdir()}, expected)
@@ -996,7 +997,7 @@ class DistributionAndInstallerTests(unittest.TestCase):
         # End-to-end test: extract cursor-pack.zip into a fresh workspace and run its exact hook command
         cursor_ws = self.tmp / "cursor_ws"
         cursor_ws.mkdir()
-        with zipfile.ZipFile(dist_dir / "skill-gatekeeper-v1.1.0-cursor-pack.zip", "r") as zf:
+        with zipfile.ZipFile(dist_dir / f"skill-gatekeeper-v{ver}-cursor-pack.zip", "r") as zf:
             zf.extractall(cursor_ws)
         hooks_cfg = json.loads((cursor_ws / ".cursor" / "hooks.json").read_text(encoding="utf-8"))
         cmd = shlex.split(hooks_cfg["hooks"]["beforeShellExecution"][0]["command"])
@@ -1016,7 +1017,7 @@ class DistributionAndInstallerTests(unittest.TestCase):
         # End-to-end test: extract antigravity-plugin.zip and run its exact hooks.json command from plugin root
         ag_plugins = self.tmp / "ag_ws" / ".agents" / "plugins"
         ag_plugins.mkdir(parents=True)
-        with zipfile.ZipFile(dist_dir / "skill-gatekeeper-v1.1.0-antigravity-plugin.zip", "r") as zf:
+        with zipfile.ZipFile(dist_dir / f"skill-gatekeeper-v{ver}-antigravity-plugin.zip", "r") as zf:
             zf.extractall(ag_plugins)
         plug_root = ag_plugins / "skill-gatekeeper"
         ag_cfg = json.loads((plug_root / "hooks.json").read_text(encoding="utf-8"))

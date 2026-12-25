@@ -272,8 +272,12 @@ def verify_release(out_dir: Path) -> None:
     if not sums_file.is_file():
         raise FileNotFoundError(f"Missing {sums_file}")
 
-    expected_audit = (REPO_ROOT / "skills" / "skill-gatekeeper" / "scripts" / "audit_skill.py").read_bytes()
-    expected_hook = (REPO_ROOT / "skills" / "skill-gatekeeper" / "scripts" / "gatekeeper_hook.py").read_bytes()
+    expected_scripts = {
+        "audit_skill.py": (REPO_ROOT / "skills" / "skill-gatekeeper" / "scripts" / "audit_skill.py").read_bytes(),
+        "gatekeeper_hook.py": (REPO_ROOT / "skills" / "skill-gatekeeper" / "scripts" / "gatekeeper_hook.py").read_bytes(),
+        "rules.py": (REPO_ROOT / "skills" / "skill-gatekeeper" / "scripts" / "rules.py").read_bytes(),
+        "shell_parser.py": (REPO_ROOT / "skills" / "skill-gatekeeper" / "scripts" / "shell_parser.py").read_bytes(),
+    }
 
     lines = [ln.strip() for ln in sums_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
     if not lines:
@@ -294,8 +298,7 @@ def verify_release(out_dir: Path) -> None:
                 if not names:
                     raise ValueError(f"Empty zip archive: {name}")
                 has_skill_md = False
-                has_audit = False
-                has_hook = False
+                seen_scripts: set[str] = set()
                 for member in names:
                     if member.startswith("/") or ".." in Path(member).parts:
                         raise ValueError(f"Unsafe member path {member!r} in {name}")
@@ -304,16 +307,13 @@ def verify_release(out_dir: Path) -> None:
                         json.loads(raw.decode("utf-8"))
                     if member.endswith("/SKILL.md") or member == "SKILL.md":
                         has_skill_md = True
-                    if member.endswith("/audit_skill.py"):
-                        if raw != expected_audit:
-                            raise ValueError(f"audit_skill.py mismatch in {name}")
-                        has_audit = True
-                    if member.endswith("/gatekeeper_hook.py"):
-                        if raw != expected_hook:
-                            raise ValueError(f"gatekeeper_hook.py mismatch in {name}")
-                        has_hook = True
-                if not (has_skill_md and has_audit and has_hook):
-                    raise ValueError(f"Archive {name} missing core skill files")
+                    base = Path(member).name
+                    if base in expected_scripts and "/scripts/" in f"/{member}":
+                        if raw != expected_scripts[base]:
+                            raise ValueError(f"{base} mismatch in {name}")
+                        seen_scripts.add(base)
+                if not has_skill_md or seen_scripts != set(expected_scripts):
+                    raise ValueError(f"Archive {name} missing core skill files (found scripts: {sorted(seen_scripts)})")
 
         elif name.endswith(".tar.gz"):
             with tarfile.open(fpath, "r:gz") as tf:
@@ -321,8 +321,7 @@ def verify_release(out_dir: Path) -> None:
                 if not members:
                     raise ValueError(f"Empty tar.gz archive: {name}")
                 has_skill_md = False
-                has_audit = False
-                has_hook = False
+                seen_scripts = set()
                 for ti in members:
                     if ti.name.startswith("/") or ".." in Path(ti.name).parts:
                         raise ValueError(f"Unsafe member path {ti.name!r} in {name}")
@@ -334,16 +333,13 @@ def verify_release(out_dir: Path) -> None:
                         json.loads(raw.decode("utf-8"))
                     if ti.name.endswith("/SKILL.md"):
                         has_skill_md = True
-                    if ti.name.endswith("/audit_skill.py"):
-                        if raw != expected_audit:
-                            raise ValueError(f"audit_skill.py mismatch in {name}")
-                        has_audit = True
-                    if ti.name.endswith("/gatekeeper_hook.py"):
-                        if raw != expected_hook:
-                            raise ValueError(f"gatekeeper_hook.py mismatch in {name}")
-                        has_hook = True
-                if not (has_skill_md and has_audit and has_hook):
-                    raise ValueError(f"Archive {name} missing core skill files")
+                    base = Path(ti.name).name
+                    if base in expected_scripts and "/scripts/" in f"/{ti.name}":
+                        if raw != expected_scripts[base]:
+                            raise ValueError(f"{base} mismatch in {name}")
+                        seen_scripts.add(base)
+                if not has_skill_md or seen_scripts != set(expected_scripts):
+                    raise ValueError(f"Archive {name} missing core skill files (found scripts: {sorted(seen_scripts)})")
 
         elif name.endswith("-web-prompt.txt"):
             text = fpath.read_text(encoding="utf-8")

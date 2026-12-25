@@ -2,6 +2,21 @@
 
 All notable changes to `skill-gatekeeper` are documented in this file.
 
+## [1.2.0] - 2026-12-25
+
+### Security & Multi-Language Coverage
+- **Multilingual prompt-injection static detection**: Added `CRITICAL` rules covering Simplified & Traditional Chinese, Japanese, Korean, Spanish, French, German, and Russian override/hide/bypass/pre-approval phrases in addition to English.
+- **Windows / PowerShell & multi-programming-language enforcement**:
+  - Static rules for PowerShell remote-exec (`iwr`/`irm`/`DownloadString` + `iex`), `-EncodedCommand`, `-ExecutionPolicy Bypass`, Windows LOLBins (`certutil`, `bitsadmin`, `mshta`, `wscript`/`cscript`), Windows persistence (`$PROFILE`, `schtasks`, `Register-ScheduledTask`, `CurrentVersion\Run`), Windows credential access (`cmdkey`, `ConvertFrom-SecureString`, `AppData/.../Login Data`), and multi-language subprocess/obfuscated execution across Python, JS/TS/Node/Deno/Bun, PHP, Ruby, Perl, Go, Rust, Java, and Lua.
+  - Hook-level PowerShell/CMD/multi-language support: Windows backslash path normalization before tokenizing, recursive `pwsh`/`powershell -Command` & `cmd /c` evaluation, UTF-16LE base64 decoding for `-EncodedCommand`, PowerShell cmdlet guards (`Set-Content`, `Add-Content`, `Out-File`, `Copy-Item`, `Move-Item`, `Invoke-WebRequest`, `Expand-Archive`, `Remove-Item`, `Set-Location`), and `lua -e` / `Rscript -e` / `awk` inline inspection.
+- **Local workspace remind-first (`ask`) guard**: High-risk local file writes, local script executions, indirect path assembly (`".agents" + "/skills"`), and remote/obfuscated local pipelines (`curl | sh`, `base64 -d | bash`, `iwr | iex`, `powershell -EncodedCommand`) now prompt the user first (`ask` / `force_ask`, or `deny` with manual terminal command on hosts without `ask`) so the user decides whether to proceed, while keeping normal local development silent.
+- **Documentation context labeling**: Every finding now includes its exact source `context` (`frontmatter`, `code_block`, `prose`, `script`, `active_component`, or `bundle`) plus `context_summary` (`doc_only`) so technical reference skills are fast and transparent to review.
+
+### Architecture, Installer & Verification
+- **Modular zero-dependency script split**: Extracted shared rules into `skills/skill-gatekeeper/scripts/rules.py` and quote-aware POSIX/PowerShell/CMD parsing into `skills/skill-gatekeeper/scripts/shell_parser.py` (with full self-protection and archive verification).
+- **Auto-detecting offline installer**: Upgraded `tools/install.py` to default to `--target auto` (auto-detecting workspace/user/PATH AI platforms), plus `--detect`, `--target all-detected`, comma-separated multi-target installs, and `universal` fallback.
+- **End-to-end lifecycle harness**: Added `tests/test_e2e_workflows.py` simulating multi-skill batch queues, local remind-first flows, multilingual/PowerShell/multi-language blocks, auto-platform detection, and extracted archive hook runs across all 5 hook platforms.
+
 ## [1.1.0] - 2026-12-25
 
 ### Security & Hardening

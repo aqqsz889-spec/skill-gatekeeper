@@ -1,6 +1,6 @@
 {
   "name": "skill-gatekeeper",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Universal cross-AI skill gatekeeper: verifies skill installation and activation, audits least-privilege permissions, hard-blocks risky skills first, alerts the user, and resumes queued skills only after explicit per-skill consent.",
   "author": {
     "name": "aqqsz889-spec",
