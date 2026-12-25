@@ -1,0 +1,87 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v1.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run full test suite
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Build and verify multi-format release archives
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          VERSION="${TAG#v}"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION=${VERSION}" >> "$GITHUB_ENV"
+          python3 tools/build_release.py --out-dir dist --version "${VERSION}" --verify
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Generate release notes
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, textwrap
+
+          tag = os.environ["RELEASE_TAG"]
+          ver = os.environ["RELEASE_VERSION"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+
+          notes = textwrap.dedent(f"""\
+          ## skill-gatekeeper {tag}
+
+          Universal cross-AI master gatekeeper for agent skills and plugins. Zero external dependencies (Python 3.8+ stdlib only), zero telemetry, strict block-first enforcement.
+
+          ### Ready-to-Download Packages
+          - **Full repo + offline installer (`tools/install.py`)**: `skill-gatekeeper-v{ver}-full.zip` / `skill-gatekeeper-v{ver}-full.tar.gz`
+          - **Portable skill folder only**: `skill-gatekeeper-v{ver}-skill-only.zip` / `skill-gatekeeper-v{ver}-skill-only.tar.gz`
+          - **Standard `.skill` package**: `skill-gatekeeper-v{ver}.skill`
+          - **Antigravity plugin**: `skill-gatekeeper-v{ver}-antigravity-plugin.zip`
+          - **Claude Code plugin**: `skill-gatekeeper-v{ver}-claude-plugin.zip`
+          - **Cursor project overlay**: `skill-gatekeeper-v{ver}-cursor-pack.zip`
+          - **OpenAI Codex project overlay**: `skill-gatekeeper-v{ver}-codex-pack.zip`
+          - **Gemini CLI project overlay**: `skill-gatekeeper-v{ver}-gemini-pack.zip`
+          - **Web / Chat / API AIs (plain-text prompt)**: `skill-gatekeeper-v{ver}-web-prompt.txt`
+          - **Checksums**: `SHA256SUMS.txt` (verify with `sha256sum -c SHA256SUMS.txt`)
+
+          See [`CHANGELOG.md`](https://github.com/{repo}/blob/main/CHANGELOG.md) and [`SECURITY.md`](https://github.com/{repo}/blob/main/SECURITY.md) for full details.
+          """)
+          pathlib.Path("release-notes.md").write_text(notes, encoding="utf-8")
+          PY
+
+      - name: Publish GitHub Release with all archives
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" dist/* --clobber
+            gh release edit "${RELEASE_TAG}" --notes-file release-notes.md
+          else
+            gh release create "${RELEASE_TAG}" dist/* \
+              --title "${RELEASE_TAG} — Universal skill-gatekeeper Release" \
+              --notes-file release-notes.md
+          fi
