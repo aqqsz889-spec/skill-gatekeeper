@@ -839,7 +839,8 @@ def _evaluate_shell_segment(
         if subcmd in ("inventory", "scan", "approvals", "audit-installed"):
             return None, effective_cwd
         if subcmd in ("approve", "revoke"):
-            if in_chain or depth > 0:
+            direct_audit, _ = sp.is_audit_script_tokens(raw_tokens)
+            if in_chain or depth > 0 or not direct_audit:
                 return (
                     (
                         "deny",
@@ -1440,7 +1441,7 @@ def _evaluate_shell_command(cmd: str, initial_cwd: str, depth: int = 0) -> tuple
     has_meta = sp.has_unquoted_shell_meta(cmd)
     if not has_meta and depth == 0:
         try:
-            tokens = shlex.split(cmd)
+            tokens = shlex.split(sp.normalize_win_path_separators(cmd))
         except ValueError:
             tokens = []
         stripped = sp.strip_shell_wrappers(tokens) if tokens else []

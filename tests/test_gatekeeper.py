@@ -771,13 +771,14 @@ class GatekeeperHookTests(unittest.TestCase):
         )
         self.assertEqual(quoted_reason["decision"], "force_ask")
 
-        # Chained, wrapped, or command-substituted approve -> hard deny
+        # Chained, wrapped, or command-substituted approve -> hard deny (including Windows backslash paths)
         for bad_cmd in [
             f"python3 {AUDIT_SCRIPT} approve skill-a --hash {digest} && echo done",
             f"echo $(python3 {AUDIT_SCRIPT} approve skill-a --hash {digest})",
             f"echo `python3 {AUDIT_SCRIPT} approve skill-a --hash {digest}`",
             f'bash -c "python3 {AUDIT_SCRIPT} approve skill-a --hash {digest}"',
             f"env python3 {AUDIT_SCRIPT} approve skill-a --hash {digest}",
+            rf"env python3 D:\a\skill-gatekeeper\scripts\audit_skill.py approve skill-a --hash {digest}",
         ]:
             res = self._ag_shell(bad_cmd)
             self.assertEqual(res["decision"], "deny", f"Expected deny for: {bad_cmd}")
